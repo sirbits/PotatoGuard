@@ -1,4 +1,4 @@
-# PotatoGuard 2.0.4 - self-healing, high-aggression mode.
+# PotatoGuard 1.0.0 - self-healing, high-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -55,7 +55,7 @@
 
 param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then exit
 
-$VERSION = '2.0.4'
+$VERSION = '1.0.0'
 $ErrorActionPreference = 'SilentlyContinue'
 $dir = Join-Path $env:ProgramData 'PCGuardian'
 $log = Join-Path $dir 'guardian.log'

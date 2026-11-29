@@ -1,6 +1,6 @@
 # PotatoGuard
 
-**A self-healing bodyguard for slow Windows PCs. Version 2.0.2.**
+**A self-healing bodyguard for slow Windows PCs. Version 1.0.0.**
 
 It predicts memory and processor pressure before the PC stalls, and it rescues a PC that has already stalled, so you never have to restart it. Pure PowerShell, nothing to compile, no background service of its own.
 

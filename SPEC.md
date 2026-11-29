@@ -1,6 +1,6 @@
 # PotatoGuard — Specification
 
-**Version:** 2.0.4
+**Version:** 1.0.0
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -282,4 +282,4 @@ icon is the 16 px frame of the program's own file.
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **2.0.4**.
+a changelog entry. Current: **1.0.0**.

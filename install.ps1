@@ -14,6 +14,11 @@ $dir  = Join-Path $env:ProgramData 'PCGuardian'
 $task = 'PC Guardian'
 
 # ---- live guardian (per user, unelevated) --------------------------------
+# Installing replaces these scripts. Stop the tasks from firing mid-copy, or a
+# wscript run can land on a half-replaced file and show a modal error.
+Disable-ScheduledTask -TaskName 'PC Guardian' -ErrorAction SilentlyContinue | Out-Null
+Disable-ScheduledTask -TaskName 'PC Guardian Watchdog' -ErrorAction SilentlyContinue | Out-Null
+
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 Copy-Item (Join-Path $here 'guardian.ps1') $dir -Force
 Copy-Item (Join-Path $here 'start.vbs') $dir -Force
@@ -29,7 +34,8 @@ Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
 
 $vbs      = Join-Path $dir 'start.vbs'
 $me       = [Security.Principal.WindowsIdentity]::GetCurrent().Name
-$action   = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "`"$vbs`""
+# //B = batch mode: a script error is logged, never shown as a dialog.
+$action   = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "//B `"$vbs`""
 $trigger  = New-ScheduledTaskTrigger -AtLogOn -User $me
 # Always on, without touching a healthy guardian: it starts at logon and runs
 # its own loop. Windows restarts the task only if the process exits, and the
@@ -42,7 +48,7 @@ Start-ScheduledTask -TaskName $task
 "Live guardian installed and started. Log: $dir\guardian.log"
 
 # ---- watchdog: restarts the guardian if it ever hangs or dies (FR-14) ----
-$wdAction   = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "`"$(Join-Path $dir 'watchdog.vbs')`""
+$wdAction   = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "//B `"$(Join-Path $dir 'watchdog.vbs')`""
 $wdTrigger  = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Minutes 10)
 $wdSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
 Register-ScheduledTask -TaskName 'PC Guardian Watchdog' -Action $wdAction -Trigger $wdTrigger -Settings $wdSettings -Force `
