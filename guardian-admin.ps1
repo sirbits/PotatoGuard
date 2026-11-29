@@ -1,4 +1,4 @@
-# PC Guardian, administrator part.
+# PotatoGuard 1.1.0, administrator part.
 # Runs as SYSTEM from the scheduled task "PC Guardian Admin" (at start-up and every 3 hours).
 # Lives in Program Files so only an administrator can change it.
 #
@@ -43,7 +43,13 @@ $services = @(
     'AJRouter',                # AllJoyn
     'WpcMonSvc',               # parental controls
     'PhoneSvc',
-    'MixedRealityOpenXRSvc', 'SharedRealitySvc', 'perceptionsimulation'
+    'MixedRealityOpenXRSvc', 'SharedRealitySvc', 'perceptionsimulation',
+    'DsmSvc',                  # Device Setup Manager
+    'WdiServiceHost', 'WdiSystemHost',   # diagnostic policy hosts
+    'SensrSvc',                # sensor monitoring
+    'stisvc',                  # Windows Image Acquisition (scanners/cameras)
+    'RemoteRegistry',
+    'Fax'
 )
 
 # Services you want left alone on this PC: one name per line in keep-services.txt beside this script.
@@ -58,7 +64,12 @@ $tasks = @(
     '\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser',
     '\Microsoft\Windows\Customer Experience Improvement Program\Consolidator',
     '\Microsoft\Windows\Customer Experience Improvement Program\UsbCeip',
-    '\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector'
+    '\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector',
+    '\Microsoft\Windows\Application Experience\ProgramDataUpdater',
+    '\Microsoft\Windows\Autochk\Proxy',
+    '\Microsoft\Windows\Feedback\Siuf\DmClient',
+    '\Microsoft\Windows\Feedback\Siuf\DmClientOnScenarioDownload',
+    '\Microsoft\Windows\Windows Error Reporting\QueueReporting'
 )
 
 # ---- processes: ended whenever seen -------------------------------------
@@ -73,7 +84,11 @@ $reg = @(
     @{ Path = $ux; Name = 'PauseQualityUpdatesEndTime';  Value = $FAR; Type = 'String' },
     @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU'; Name = 'NoAutoUpdate'; Value = 1; Type = 'DWord' },
     @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Dsh'; Name = 'AllowNewsAndInterests'; Value = 0; Type = 'DWord' },      # Widgets off
-    @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection'; Name = 'AllowTelemetry'; Value = 0; Type = 'DWord' }
+    @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection'; Name = 'AllowTelemetry'; Value = 0; Type = 'DWord' },
+    # Give the program in front longer, fixed time slices: the classic
+    # "Programs" scheduling setting, which keeps the UI responsive when a
+    # background job is eating the processor. Undo puts the old value back.
+    @{ Path = 'HKLM:\SYSTEM\CurrentControlSet\Control\PriorityControl'; Name = 'Win32PrioritySeparation'; Value = 38; Type = 'DWord' }
 )
 # pause start times: only filled in when missing
 $pauseStarts = 'PauseUpdatesStartTime', 'PauseFeatureUpdatesStartTime', 'PauseQualityUpdatesStartTime'

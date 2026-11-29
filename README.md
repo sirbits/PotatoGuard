@@ -1,6 +1,8 @@
 # PotatoGuard
 
-**A bodyguard for slow Windows PCs.** It acts before the PC runs out of memory or processor time, so the program in front of you stays smooth. Pure PowerShell, nothing to compile, no background service of its own.
+**A bodyguard for slow Windows PCs. Version 1.1.0 — high-aggression mode.**
+
+It acts *before* the PC runs out of memory or processor time, so the program in front of you stays smooth. Pure PowerShell, nothing to compile, no background service of its own.
 
 Works on Windows 10 and 11 (Home or Pro) with the PowerShell that ships with Windows.
 
@@ -8,13 +10,17 @@ Works on Windows 10 and 11 (Home or Pro) with the PowerShell that ships with Win
 
 **Live guardian** (runs as you, never needs administrator rights)
 
-- Watches how fast free memory is falling and releases memory held by background programs before it runs out. The program you are using is never touched.
-- Learns which background programs take their memory straight back and leaves them alone.
-- Lowers the priority of background programs that hog the processor, and raises the one in front.
-- Gives a frozen window priority and memory, and tells you if it does not recover.
-- Throttles a background program that keeps a core flat out for five minutes.
+- **Acts in seconds, not minutes.** Reacts at 88% processor, 90% commit or 600 MB free, with an emergency path below 350 MB free that trims hard every 4 seconds.
+- **One scan per tick.** Every check shares a single process list, and the guardian runs itself at BelowNormal priority with a small working set, so the guard never becomes the lag.
+- **Releases memory** held by background programs before it runs out, biggest first, never touching the program you are using or any part of it.
+- **Learns which programs take their memory straight back** and leaves them alone for 10 minutes, with a 20-second cooldown per program so trimming itself never causes hard-fault stutter.
+- **Lowers the priority of background processor hogs** and puts them in Windows efficiency mode (EcoQoS, low-power cores). Both are undone when the load passes.
+- **Raises the program in front** above the others and keeps it out of efficiency mode.
+- **Throttles a background program** that keeps a core busy for four minutes.
+- **Rescues a frozen window** with priority, normal scheduling and memory within 8 seconds, and tells you if it has not recovered after 30 seconds.
+- **Detects a system stall** by noticing the guardian woke up late, then trims immediately.
 - Keeps start-up entries you blocked from adding themselves back, and tells you when a new one appears.
-- Does a thorough memory release after ten idle minutes.
+- Does a thorough memory release after eight idle minutes.
 - Switches Bluetooth off after 30 minutes with nothing connected.
 - Warns when memory or the system drive is nearly full.
 
@@ -22,9 +28,10 @@ It never ends a program you are using.
 
 **Admin part** (optional, runs as SYSTEM at start-up and every 3 hours)
 
-- Stops and disables Microsoft services most people never use: telemetry, error reporting, Xbox, Insider, retail demo, maps, wallet, mixed reality, the search indexer and SysMain. The full list is at the top of `guardian-admin.ps1`.
-- Disables the telemetry scheduled tasks that eat the processor.
-- Turns Widgets off.
+- Stops and disables Microsoft services most people never use: telemetry, error reporting, diagnostic policy hosts, Xbox, Insider, retail demo, maps, wallet, mixed reality, device setup, sensors, imaging, the search indexer and SysMain. The full list is at the top of `guardian-admin.ps1`.
+- Disables the telemetry and error-reporting scheduled tasks that eat the processor.
+- Turns Widgets off and telemetry off.
+- Sets `Win32PrioritySeparation` to the classic "Programs" value so the window in front keeps its time slices when a background job is busy.
 - Pauses Windows Update until 2051 and re-applies the pause if Windows lifts it.
 - Refreshes Microsoft Defender definitions once a day, so the antivirus stays current while updates are paused.
 
@@ -66,6 +73,10 @@ powershell -ExecutionPolicy Bypass -File uninstall.ps1
 ```
 
 Every service, task and setting goes back to what it was before, from the record PotatoGuard kept when it first ran.
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
