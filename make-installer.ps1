@@ -156,16 +156,19 @@ static class Program
 
 static class Ui
 {
-    public static readonly Color Bg = ColorTranslator.FromHtml("#16130F");
-    public static readonly Color Line = ColorTranslator.FromHtml("#2C281F");
-    public static readonly Color Ink = ColorTranslator.FromHtml("#F4EEE2");
-    public static readonly Color Body = ColorTranslator.FromHtml("#C9C0AE");
-    public static readonly Color Muted = ColorTranslator.FromHtml("#9B9080");
-    public static readonly Color Faint = ColorTranslator.FromHtml("#6F6656");
+    // Roasted-potato background: warm brown gradient, cream ink, green accents.
+    public static readonly Color Bg = ColorTranslator.FromHtml("#3A2C1B");
+    public static readonly Color BgTop = ColorTranslator.FromHtml("#4C3A24");
+    public static readonly Color BgBottom = ColorTranslator.FromHtml("#2B1F13");
+    public static readonly Color Line = ColorTranslator.FromHtml("#4A3A26");
+    public static readonly Color Ink = ColorTranslator.FromHtml("#F8EFDC");
+    public static readonly Color Body = ColorTranslator.FromHtml("#DCC8A4");
+    public static readonly Color Muted = ColorTranslator.FromHtml("#B7A183");
+    public static readonly Color Faint = ColorTranslator.FromHtml("#9A8465");
     public static readonly Color Accent = ColorTranslator.FromHtml("#3C8646");
     public static readonly Color AccentHot = ColorTranslator.FromHtml("#489A53");
     public static readonly Color AccentDown = ColorTranslator.FromHtml("#33753C");
-    public static readonly Color Track = ColorTranslator.FromHtml("#272419");
+    public static readonly Color Track = ColorTranslator.FromHtml("#4B3823");
 
     public static Font Font(float size, FontStyle style)
     {
@@ -253,7 +256,7 @@ class SetupForm : Form
     string _step = "Ready to install";
     int _code;
 
-    const int W = 452, H = 188, Pad = 20;
+    const int W = 446, H = 164, Pad = 20;
 
     public SetupForm(string dir, string extra)
     {
@@ -297,8 +300,8 @@ class SetupForm : Form
         _tick.Tick += delegate
         {
             float delta = _target - _shown;
-            if (Math.Abs(delta) > 0.4f) { _shown += delta * 0.2f; Invalidate(new Rectangle(Pad, 88, W - Pad * 2, 40)); }
-            else if (_shown != _target) { _shown = _target; Invalidate(new Rectangle(Pad, 88, W - Pad * 2, 40)); }
+            if (Math.Abs(delta) > 0.4f) { _shown += delta * 0.2f; Invalidate(new Rectangle(Pad, 72, W - Pad * 2, 32)); }
+            else if (_shown != _target) { _shown = _target; Invalidate(new Rectangle(Pad, 72, W - Pad * 2, 32)); }
         };
         _tick.Start();
 
@@ -313,7 +316,8 @@ class SetupForm : Form
         Graphics g = e.Graphics;
         g.SmoothingMode = SmoothingMode.AntiAlias;
         g.TextRenderingHint = TextRenderingHint.ClearTypeGridFit;
-        g.Clear(Ui.Bg);
+        using (LinearGradientBrush bg = new LinearGradientBrush(new Rectangle(0, 0, W, H), Ui.BgTop, Ui.BgBottom, 90f))
+            g.FillRectangle(bg, 0, 0, W, H);
         using (Pen pen = new Pen(Ui.Line)) g.DrawRectangle(pen, 0, 0, W - 1, H - 1);
 
         if (_mark != null)
@@ -326,10 +330,10 @@ class SetupForm : Form
         Ui.Draw(g, "PotatoGuard", _titleFont, Ui.Ink, new Rectangle(Pad + 56, Pad - 2, 220, 26), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
         Ui.Draw(g, Program.Version, _tagFont, Ui.Faint, new Rectangle(Pad + 56, Pad + 22, 60, 16), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
 
-        Ui.Draw(g, _step, _smallFont, Ui.Body, new Rectangle(Pad, 80, W - Pad * 2 - 40, 18), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
-        Ui.Draw(g, Math.Round(Math.Max(0f, Math.Min(100f, _shown))) + "%", _smallFont, Ui.Faint, new Rectangle(W - Pad - 40, 80, 40, 18), TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+        Ui.Draw(g, _step, _smallFont, Ui.Body, new Rectangle(Pad, 72, W - Pad * 2 - 40, 18), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+        Ui.Draw(g, Math.Round(Math.Max(0f, Math.Min(100f, _shown))) + "%", _smallFont, Ui.Faint, new Rectangle(W - Pad - 40, 72, 40, 18), TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
 
-        Rectangle bar = new Rectangle(Pad, 104, W - Pad * 2, 4);
+        Rectangle bar = new Rectangle(Pad, 92, W - Pad * 2, 4);
         using (GraphicsPath tp = Ui.Round(bar, 2)) using (SolidBrush tb = new SolidBrush(Ui.Track)) g.FillPath(tb, tp);
 
         float pct = Math.Max(0f, Math.Min(100f, _shown));
