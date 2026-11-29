@@ -249,14 +249,16 @@ class SetupForm : Form
     readonly string _extra;
     readonly Image _mark;
     readonly Font _titleFont, _tagFont, _smallFont;
-    readonly FlatButton _go, _alt, _x;
+    readonly FlatButton _go, _x;
     readonly Timer _tick;
+    Process _proc;
+    bool _cancelled;
     State _state = State.Ready;
     float _shown, _target;
     string _step = "Ready to install";
     int _code;
 
-    const int W = 446, H = 164, Pad = 20;
+    const int W = 430, H = 150, Pad = 20;
 
     public SetupForm(string dir, string extra)
     {
@@ -277,17 +279,12 @@ class SetupForm : Form
         DoubleBuffered = true;
         KeyPreview = true;
 
+        // One button: Install, then Cancel while it runs, then Close when done.
         _go = new FlatButton("Install", true);
         _go.SetBounds(W - Pad - 86, H - Pad - 28, 86, 28);
         _go.Font = Ui.Font(9f, FontStyle.Bold);
-        _go.Click += delegate { Install(); };
+        _go.Click += InstallClick;
         Controls.Add(_go);
-
-        _alt = new FlatButton("Not now", false);
-        _alt.SetBounds(W - Pad - 86 - 72, H - Pad - 28, 68, 28);
-        _alt.Font = Ui.Font(9f, FontStyle.Regular);
-        _alt.Click += delegate { Close(); };
-        Controls.Add(_alt);
 
         _x = new FlatButton("x", false);
         _x.SetBounds(W - 28, 4, 20, 20);
@@ -300,8 +297,8 @@ class SetupForm : Form
         _tick.Tick += delegate
         {
             float delta = _target - _shown;
-            if (Math.Abs(delta) > 0.4f) { _shown += delta * 0.2f; Invalidate(new Rectangle(Pad, 72, W - Pad * 2, 32)); }
-            else if (_shown != _target) { _shown = _target; Invalidate(new Rectangle(Pad, 72, W - Pad * 2, 32)); }
+            if (Math.Abs(delta) > 0.4f) { _shown += delta * 0.2f; Invalidate(new Rectangle(Pad, 60, W - Pad * 2, 32)); }
+            else if (_shown != _target) { _shown = _target; Invalidate(new Rectangle(Pad, 60, W - Pad * 2, 32)); }
         };
         _tick.Start();
 
@@ -330,10 +327,10 @@ class SetupForm : Form
         Ui.Draw(g, "PotatoGuard", _titleFont, Ui.Ink, new Rectangle(Pad + 56, Pad - 2, 220, 26), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
         Ui.Draw(g, Program.Version, _tagFont, Ui.Faint, new Rectangle(Pad + 56, Pad + 22, 60, 16), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
 
-        Ui.Draw(g, _step, _smallFont, Ui.Body, new Rectangle(Pad, 72, W - Pad * 2 - 40, 18), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
-        Ui.Draw(g, Math.Round(Math.Max(0f, Math.Min(100f, _shown))) + "%", _smallFont, Ui.Faint, new Rectangle(W - Pad - 40, 72, 40, 18), TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+        Ui.Draw(g, _step, _smallFont, Ui.Body, new Rectangle(Pad, 60, W - Pad * 2 - 40, 18), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+        Ui.Draw(g, Math.Round(Math.Max(0f, Math.Min(100f, _shown))) + "%", _smallFont, Ui.Faint, new Rectangle(W - Pad - 40, 60, 40, 18), TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
 
-        Rectangle bar = new Rectangle(Pad, 92, W - Pad * 2, 4);
+        Rectangle bar = new Rectangle(Pad, 82, W - Pad * 2, 4);
         using (GraphicsPath tp = Ui.Round(bar, 2)) using (SolidBrush tb = new SolidBrush(Ui.Track)) g.FillPath(tb, tp);
 
         float pct = Math.Max(0f, Math.Min(100f, _shown));
@@ -350,14 +347,28 @@ class SetupForm : Form
         base.OnPaint(e);
     }
 
+    void InstallClick(object s, EventArgs e) { Install(); }
+
+    void CancelClick(object s, EventArgs e)
+    {
+        // Cancel means stop setup and close; the next run starts clean.
+        _cancelled = true;
+        try { if (_proc != null && !_proc.HasExited) _proc.Kill(); } catch { }
+        Close();
+    }
+
     void Install()
     {
         _state = State.Running;
-        _go.Visible = false; _alt.Visible = false;
+        _go.Text = "Cancel";
+        _go.Primary = false;
+        _go.Click -= InstallClick;
+        _go.Click += CancelClick;
         _target = 4; _step = "Preparing";
         Invalidate();
 
         Process p = new Process();
+        _proc = p;
         p.StartInfo = Program.InstallInfo(_dir, _extra);
         p.EnableRaisingEvents = true;
         p.OutputDataReceived += delegate(object s, DataReceivedEventArgs a) { if (a.Data != null) Line(a.Data); };
@@ -420,17 +431,12 @@ class SetupForm : Form
         _step = code == 0 ? "Installed - running in the notification area" : "Stopped (exit code " + code + ")";
 
         _go.Text = "Close";
-        _go.Primary = code == 0;
+        _go.Primary = true;
         _go.Visible = true;
         _go.SetBounds(W - Pad - 86, H - Pad - 28, 86, 28);
-        _go.Click -= CloseClick;
+        _go.Click -= InstallClick;
+        _go.Click -= CancelClick;
         _go.Click += CloseClick;
-
-        _alt.Text = "Open log";
-        _alt.Visible = true;
-        _alt.SetBounds(W - Pad - 86 - 78, H - Pad - 28, 74, 28);
-        _alt.Click -= OpenLog;
-        _alt.Click += OpenLog;
 
         Invalidate();
         try { Directory.Delete(_dir, true); } catch { }
@@ -438,19 +444,9 @@ class SetupForm : Form
 
     void CloseClick(object s, EventArgs e) { Close(); }
 
-    void OpenLog(object s, EventArgs e)
-    {
-        try
-        {
-            string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData), "PCGuardian");
-            Process.Start("explorer.exe", dir);
-        }
-        catch { }
-    }
-
     protected override void OnFormClosing(FormClosingEventArgs e)
     {
-        if (_state == State.Running) { e.Cancel = true; return; }
+        if (_state == State.Running && !_cancelled) { e.Cancel = true; return; }
         base.OnFormClosing(e);
     }
 }
