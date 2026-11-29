@@ -1,4 +1,4 @@
-# PotatoGuard 2.0.3, administrator part.
+# PotatoGuard 2.0.4, administrator part.
 # Runs as SYSTEM from the scheduled task "PC Guardian Admin" (at start-up and every 3 hours).
 # Lives in Program Files so only an administrator can change it.
 #

@@ -1,4 +1,4 @@
-# PotatoGuard 2.0.3 - self-healing, high-aggression mode.
+# PotatoGuard 2.0.4 - self-healing, high-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -55,7 +55,7 @@
 
 param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then exit
 
-$VERSION = '2.0.3'
+$VERSION = '2.0.4'
 $ErrorActionPreference = 'SilentlyContinue'
 $dir = Join-Path $env:ProgramData 'PCGuardian'
 $log = Join-Path $dir 'guardian.log'
@@ -202,8 +202,15 @@ function Initialize-Tray {
     try {
         if ($script:tray) { return }
         $script:tray = New-Object System.Windows.Forms.NotifyIcon
-        try { $script:tray.Icon = [System.Drawing.SystemIcons]::Shield }
-        catch { $script:tray.Icon = [System.Drawing.SystemIcons]::Information }
+        # The program's own mark, at the tray's real size. A system shield is
+        # only the fallback if the .ico is missing or unreadable.
+        $icoFile = Join-Path $PSScriptRoot 'potatoguard.ico'
+        try {
+            if (Test-Path $icoFile) {
+                $sz = [System.Windows.Forms.SystemInformation]::SmallIconSize
+                $script:tray.Icon = New-Object System.Drawing.Icon($icoFile, $sz.Width, $sz.Height)
+            } else { $script:tray.Icon = [System.Drawing.SystemIcons]::Shield }
+        } catch { $script:tray.Icon = [System.Drawing.SystemIcons]::Shield }
         $script:tray.Text = "PotatoGuard $VERSION"
         $menu = New-Object System.Windows.Forms.ContextMenuStrip
         $miRescue = $menu.Items.Add('Rescue now (release memory and CPU)')

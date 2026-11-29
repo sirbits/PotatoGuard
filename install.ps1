@@ -20,6 +20,7 @@ Copy-Item (Join-Path $here 'start.vbs') $dir -Force
 Copy-Item (Join-Path $here 'rescue.vbs') $dir -Force
 Copy-Item (Join-Path $here 'watchdog.ps1') $dir -Force
 Copy-Item (Join-Path $here 'watchdog.vbs') $dir -Force
+Copy-Item (Join-Path $here 'potatoguard.ico') $dir -Force
 
 # stop a copy that is already running, so the new one takes over
 Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
@@ -56,7 +57,7 @@ try {
     $sc.TargetPath        = 'wscript.exe'
     $sc.Arguments         = "`"$(Join-Path $dir 'rescue.vbs')`""
     $sc.WorkingDirectory  = $dir
-    $sc.IconLocation      = 'taskmgr.exe,0'
+    $sc.IconLocation      = "$(Join-Path $dir 'potatoguard.ico'),0"
     $sc.Description       = 'Release memory and priority pressure now, without restarting the PC.'
     $sc.Save()
     "Start Menu shortcut: $lnk"

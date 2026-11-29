@@ -1,6 +1,6 @@
 # PotatoGuard — Specification
 
-**Version:** 2.0.3
+**Version:** 2.0.4
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -206,8 +206,12 @@ A permanent notification icon is created at logon and kept for the life of the
 guardian. Its tooltip shows free memory and commit. Its context menu offers
 *Rescue now*, *Open log*, *Open recovery journal* and the version. The menu and
 balloons stay responsive without a second process or a busy loop.
+The icon is the program's own mark (`potatoguard.ico`, generated per size by
+`make-icon.ps1`) loaded at the tray's small-icon size; the system shield is
+only a fallback.
 **Acceptance:** the icon exists immediately after start and after a rescue;
-*Rescue now* runs one rescue pass inline; no extra process is launched.
+*Rescue now* runs one rescue pass inline; no extra process is launched; the
+icon is the 16 px frame of the program's own file.
 
 ## 6. Safety requirements
 
@@ -273,9 +277,9 @@ balloons stay responsive without a second process or a busy loop.
 | FR-20 | `Get-ProcessList` reuse, self priority/trim |
 | FR-21 | `guardian-admin.ps1` state file, `-List`, `-Undo` |
 | FR-22 | `$services`, `$tasks`, `$reg` lists |
-| FR-23 | `Initialize-Tray`, `$script:rescueRequested`, `DoEvents` sleep |
+| FR-23 | `Initialize-Tray`, `$script:rescueRequested`, `DoEvents` sleep, `make-icon.ps1` |
 
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **2.0.3**.
+a changelog entry. Current: **2.0.4**.

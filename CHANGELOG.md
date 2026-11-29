@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.0.4 — a mark of its own
+
+A stock Windows shield said nothing about this program.
+
+- **Hand-drawn potato mark.** `make-icon.ps1` draws `potatoguard.ico`: an
+  organic, oblong potato body in warm browns with real potato eyes, a speckle
+  texture and a soft sheen - a potato, not a generic shield.
+- **A small green shield badge** with a cream check sits on its shoulder from
+  28 px up, so the potato still says "guard" at icon sizes.
+- **Drawn per size, not downscaled.** 16, 20, 24, 32, 48, 64 and 256 px each
+  get their own frame, so the 16 px tray icon stays crisp instead of turning
+  to mush.
+- **Used everywhere:** the notification-area icon, the *PotatoGuard Rescue*
+  Start Menu shortcut, and the repository. The system shield remains only as a
+  fallback if the file is missing.
+- Eyes and check are dropped below 24 px, where they would only smear.
+
 ## 2.0.3 — the tray icon stays
 
 The 1.x guardian created its notification icon inside `Show-Notice` and never
