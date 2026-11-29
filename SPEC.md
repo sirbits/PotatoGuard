@@ -1,6 +1,6 @@
 # PotatoGuard — Specification
 
-**Version:** 2.0.0
+**Version:** 2.0.1
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -217,6 +217,9 @@ update services are never in the list.
 | PB-3 | Guardian working set below 90 MB |
 | PB-4 | Tick work below 120 ms with 250 processes |
 | PB-5 | No work at all between idle ticks except memory/CPU sampling |
+| PB-6 | Trim work per pass is time-bounded (150 ms; 300 ms ladder; 1.2 s rescue) |
+| PB-7 | Hang checks never block: `IsHungAppWindow`, never `Process.Responding` |
+| PB-8 | Per-process CPU sampling is limited to the 40 largest background programs and bounded at 400 ms per pass |
 
 ## 8. Verification plan
 
@@ -238,9 +241,9 @@ update services are never in the list.
 | FR-3 | threshold block at startup |
 | FR-4 | `Trim-Background` |
 | FR-5 | `Check-Growth` |
-| FR-6 | `Calm-Background`, `PCG.Eco` |
+| FR-6 | `Calm-Background` (largest 40, 400 ms budget, 10 s cooldown), `PCG.Eco` |
 | FR-7 | `Boost-Front`, `Unboost-Front`, `Clear-Eco` |
-| FR-8 | `Check-Runaways` |
+| FR-8 | `Check-Runaways` (largest 40, 400 ms budget) |
 | FR-9 | `Check-Hung` |
 | FR-10 | `Check-Shell` |
 | FR-11 | stall detector + `Invoke-RescueLevel` |
@@ -259,4 +262,4 @@ update services are never in the list.
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **2.0.0**.
+a changelog entry. Current: **2.0.1**.

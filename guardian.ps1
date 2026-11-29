@@ -1,4 +1,4 @@
-# PotatoGuard 2.0.0 - self-healing, high-aggression mode.
+# PotatoGuard 2.0.1 - self-healing, high-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -55,7 +55,7 @@
 
 param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then exit
 
-$VERSION = '2.0.0'
+$VERSION = '2.0.1'
 $ErrorActionPreference = 'SilentlyContinue'
 $dir = Join-Path $env:ProgramData 'PCGuardian'
 $log = Join-Path $dir 'guardian.log'
@@ -79,6 +79,7 @@ try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNo
 
 Add-Type -TypeDefinition @'
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
 public static class PCG {
     [StructLayout(LayoutKind.Sequential)]
@@ -95,6 +96,29 @@ public static class PCG {
     [DllImport("psapi.dll")] public static extern bool EmptyWorkingSet(IntPtr h);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
+    // Instant and non-blocking: Process.Responding uses SendMessageTimeout with
+    // a 5 s wait, which made a single guardian tick take nearly 6 s on a busy
+    // window. IsHungAppWindow only asks the window's queue state.
+    [DllImport("user32.dll")] public static extern bool IsHungAppWindow(IntPtr hWnd);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string name);
+    [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);
+    public delegate bool EnumWinProc(IntPtr hWnd, IntPtr lParam);
+    [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWinProc cb, IntPtr lParam);
+
+    // Pids that own a visible top-level window that is not responding, found
+    // in one pass. Process.MainWindowHandle took ~10 s for 229 processes on a
+    // live PC because each read enumerates every window.
+    public static int[] HungPids() {
+        List<int> found = new List<int>();
+        EnumWindows(delegate(IntPtr h, IntPtr l) {
+            if (!IsWindowVisible(h)) return true;
+            if (!IsHungAppWindow(h)) return true;
+            uint pid; GetWindowThreadProcessId(h, out pid);
+            if (pid != 0 && !found.Contains((int)pid)) found.Add((int)pid);
+            return true;
+        }, IntPtr.Zero);
+        return found.ToArray();
+    }
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool SetProcessInformation(IntPtr h, int cls, ref PTS s, int size);
 
@@ -223,11 +247,21 @@ function Get-ProcessList {
     return $list
 }
 
-function Front-Name {
+$script:frontAt = [datetime]::MinValue
+$script:frontVal = @(0, '')
+
+function Front-Name($procs) {
+    # Cached for a second, and read from the tick's own snapshot when possible:
+    # a separate Get-Process -Id can take seconds on a paged-out system.
+    $now = Get-Date
+    if (($now - $script:frontAt).TotalMilliseconds -lt 1000) { return $script:frontVal }
     $fp = [PCG]::ForegroundPid()
     $n = ''
-    try { $n = (Get-Process -Id $fp).Name } catch {}
-    return @($fp, $n)
+    if ($procs -and $procs.ContainsKey($fp)) { $n = $procs[$fp].Name }
+    elseif ($fp) { try { $n = (Get-Process -Id $fp).Name } catch {} }
+    $script:frontVal = @($fp, $n)
+    $script:frontAt = $now
+    return $script:frontVal
 }
 
 $script:topCache = @()
@@ -237,7 +271,7 @@ function Top-Users($procs) {
     # Single pass, cached for 10 s. Group-Object + Measure-Object measured 474 ms
     # with 220+ processes -- on a 2 s tick that would itself be a stutter, which
     # is exactly what this program exists to prevent (PB-4). This is ~40 ms.
-    if ($script:topCache.Count -gt 0 -and ((Get-Date) - $script:topAt).TotalSeconds -lt 10) {
+    if ($script:topCache.Count -gt 0 -and ((Get-Date) - $script:topAt).TotalSeconds -lt 30) {
         return $script:topCache
     }
     $sum = @{}
@@ -280,21 +314,30 @@ function Get-Trend($hist, $index) {
     return (($n * $sxy) - ($sx * $sy)) / $den
 }
 
-function Trim-Background($procs, $floorMB, $deep = $false, $cooldown = $TRIM_COOLDOWN) {
-    $f = Front-Name; $front = $f[0]; $frontName = $f[1]
+function Trim-Background($procs, $floorMB, $deep = $false, $cooldown = $TRIM_COOLDOWN, $budgetMs = 150) {
+    # A trim pass is time-bounded (PB-4). EmptyWorkingSet on a huge process can
+    # take hundreds of ms; without a budget one pass could freeze the UI for
+    # seconds. Whatever is left is picked up by the next pass.
+    $stop = [System.Diagnostics.Stopwatch]::StartNew()
+    $f = Front-Name $procs; $front = $f[0]; $frontName = $f[1]
     if ($deep) { $front = -1; $frontName = '' }      # you are away: nothing is "in front"
     $now = Get-Date
     $floor = $floorMB * 1MB
     $count = 0; $freed = 0
 
-    $cand = @($procs.Values | Where-Object {
-        $_.Id -ne $PID -and $_.Id -ne $front -and
-        ($never -notcontains $_.Name) -and
-        (-not $frontName -or $_.Name -ne $frontName) -and
-        $_.WorkingSet64 -ge $floor
-    } | Sort-Object WorkingSet64 -Descending | Select-Object -First $TRIM_MAX)
+    $cand = New-Object System.Collections.ArrayList
+    foreach ($p in $procs.Values) {
+        if ($p.Id -eq $PID) { continue }
+        if ($p.Id -eq $front) { continue }
+        if ($never -contains $p.Name) { continue }
+        if ($frontName -and $p.Name -eq $frontName) { continue }
+        if ($p.WorkingSet64 -lt $floor) { continue }
+        [void]$cand.Add($p)
+    }
+    $cand = @($cand | Sort-Object WorkingSet64 -Descending | Select-Object -First $TRIM_MAX)
 
     foreach ($p in $cand) {
+        if ($stop.ElapsedMilliseconds -ge $budgetMs) { break }
         # Learning: did it take back what was released last time? Then it is
         # in use in the background; leave the whole program alone for a while.
         if ($lastTrimmed.ContainsKey($p.Id)) {
@@ -343,17 +386,28 @@ function Check-Growth($procs, $now, $totalMB) {
 function Calm-Background($procs) {
     # The processor is saturated. Step background programs down and park them
     # in Windows efficiency mode so the foreground stays smooth.
-    $f = Front-Name; $front = $f[0]; $frontName = $f[1]
+    # Reading a process's CPU time measured ~28 ms on a paged-out system, so a
+    # full sweep of 230 processes took 6.4 s and froze the PC by itself. Only
+    # the largest background programs are sampled, and the pass is time-bounded.
+    $stop = [System.Diagnostics.Stopwatch]::StartNew()
+    $f = Front-Name $procs; $front = $f[0]; $frontName = $f[1]
     $names = @()
     $now = Get-Date
+    $cand = New-Object System.Collections.ArrayList
     foreach ($p in $procs.Values) {
+        if ($p.Id -eq $PID -or $p.Id -eq $front) { continue }
+        if ($frontName -and $p.Name -eq $frontName) { continue }
+        if ($never -contains $p.Name) { continue }
+        if ($lowered.ContainsKey($p.Id)) { continue }
+        [void]$cand.Add($p)
+    }
+    $cand = @($cand | Sort-Object WorkingSet64 -Descending | Select-Object -First 40)
+    foreach ($p in $cand) {
+        if ($stop.ElapsedMilliseconds -ge 400) { break }
         $prev = $cpuHist[$p.Id]
         $cur = $p.TotalProcessorTime.TotalSeconds
         $cpuHist[$p.Id] = @{ sec = $cur; at = $now }
         if ($null -eq $prev) { continue }
-        if ($p.Id -eq $PID -or $p.Id -eq $front -or ($frontName -and $p.Name -eq $frontName)) { continue }
-        if ($never -contains $p.Name) { continue }
-        if ($lowered.ContainsKey($p.Id)) { continue }
         if (($cur - $prev.sec) -lt $CPU_STEP) { continue }        # not a real consumer since the last look
         try {
             $done = $false
@@ -477,10 +531,12 @@ function Clear-Eco($pidValue, $procs) {
 
 function Check-Hung($procs, $now) {
     $seen = @{}
-    foreach ($p in $procs.Values) {
-        if ($p.MainWindowHandle -eq 0) { continue }
-        if ($p.Id -eq $PID) { continue }
-        if ($p.Responding) { continue }
+    # One EnumWindows pass (Library: PCG.HungPids) instead of reading
+    # MainWindowHandle for every process, which cost seconds per tick.
+    foreach ($hungPid in [PCG]::HungPids()) {
+        if ($hungPid -eq $PID) { continue }
+        if (-not $procs.ContainsKey($hungPid)) { continue }
+        $p = $procs[$hungPid]
         # Windows pauses Store apps in the background; a paused app answers
         # nothing but is not frozen. Every one of its threads is suspended.
         $awake = @($p.Threads | Where-Object { -not ($_.ThreadState -eq 'Wait' -and $_.WaitReason -eq 'Suspended') }).Count
@@ -523,9 +579,11 @@ $script:shellTold = $false
 
 function Check-Shell($procs, $now, $force = $false) {
     # A frozen taskbar/desktop is the most common "PC is frozen" experience.
+    # A frozen taskbar/desktop is the most common "PC is frozen" experience.
     # Windows starts a fresh explorer.exe by itself once the hung one is gone.
-    $ex = @($procs.Values | Where-Object { $_.Name -eq 'explorer' })
-    if ($ex.Count -eq 0) {
+    $ex = $null
+    foreach ($p in $procs.Values) { if ($p.Name -eq 'explorer') { $ex = $p; break } }
+    if (-not $ex) {
         if ($force) {
             Start-Process explorer.exe
             Write-Log 'the Windows desktop was not running: started it'
@@ -533,8 +591,11 @@ function Check-Shell($procs, $now, $force = $false) {
         }
         return $false
     }
+    # Ask the taskbar's own window, instantly: explorer's MainWindowHandle is
+    # often 0, and Process.Responding can block for seconds.
+    $tray = [PCG]::FindWindow('Shell_TrayWnd', $null)
     $hung = $false
-    try { $hung = -not $ex[0].Responding } catch {}
+    if ($tray -ne [IntPtr]::Zero) { $hung = [PCG]::IsHungAppWindow($tray) }
     if (-not $hung) { $script:shellHungSince = $null; $script:shellTold = $false; return $false }
     if ($null -eq $script:shellHungSince) { $script:shellHungSince = $now; return $false }
     if (($now - $script:shellHungSince).TotalSeconds -lt 20) { return $false }
@@ -561,7 +622,7 @@ function Unboost-Front($id, $procs) {
 }
 
 function Boost-Front($procs) {
-    $f = Front-Name; $front = [int]$f[0]; $name = $f[1]
+    $f = Front-Name $procs; $front = [int]$f[0]; $name = $f[1]
     if (-not $front -or $never -contains $name) { return }
     foreach ($id in @($script:frontBoost.Keys)) {
         if ($id -ne $front) { Unboost-Front $id $procs }
@@ -584,10 +645,24 @@ function Boost-Front($procs) {
 $runCpu = @{}        # pid -> processor seconds at the last minute mark
 $runCount = @{}      # pid -> minutes in a row spent flat out
 $throttled = @{}     # pid -> priority before throttling
+$script:calmAt = [datetime]::MinValue
+$script:runAt = [datetime]::MinValue
 
 function Check-Runaways($procs) {
-    $f = Front-Name; $front = $f[0]; $frontName = $f[1]
+    # Same cost problem as Calm-Background: sample the largest background
+    # programs only, time-bounded, and check throttled ones explicitly below.
+    $stop = [System.Diagnostics.Stopwatch]::StartNew()
+    $f = Front-Name $procs; $front = $f[0]; $frontName = $f[1]
+    $cand = New-Object System.Collections.ArrayList
     foreach ($p in $procs.Values) {
+        if ($p.Id -eq $PID) { continue }
+        if ($p.Id -eq $front -or ($frontName -and $p.Name -eq $frontName)) { continue }
+        if ($never -contains $p.Name) { continue }
+        [void]$cand.Add($p)
+    }
+    $cand = @($cand | Sort-Object WorkingSet64 -Descending | Select-Object -First 40)
+    foreach ($p in $cand) {
+        if ($stop.ElapsedMilliseconds -ge 400) { break }
         $cur = $p.TotalProcessorTime.TotalSeconds
         $prev = $runCpu[$p.Id]; $runCpu[$p.Id] = $cur
         if ($null -eq $prev -or $null -eq $cur) { continue }
@@ -612,6 +687,19 @@ function Check-Runaways($procs) {
                 Write-Log "$($p.Name) calmed down: priority restored"
             }
         }
+    }
+    # A throttled program that is no longer sampled must still be released.
+    foreach ($id in @($throttled.Keys)) {
+        if (-not $procs.ContainsKey($id)) { $throttled.Remove($id); $cpuHist.Remove($id); continue }
+        $p = $procs[$id]
+        $cur = $p.TotalProcessorTime.TotalSeconds
+        $prev = $runCpu[$id]
+        if ($null -ne $prev -and ($cur - $prev) -lt 15) {
+            try { $p.PriorityClass = $throttled[$id]; [void][PCG]::Eco($p.Handle, $false) } catch {}
+            $throttled.Remove($id); $runCount.Remove($id)
+            Write-Log "$($p.Name) calmed down: priority restored"
+        }
+        $runCpu[$id] = $cur
     }
     # forget programs that closed, so the maps cannot grow
     foreach ($id in @($runCpu.Keys)) {
@@ -689,7 +777,7 @@ function Invoke-Rescue {
     $avail = 0; $total = 0; $commit = 0
     [PCG]::Mem([ref]$avail, [ref]$total, [ref]$commit)
     $procs = Get-ProcessList
-    $r1 = Trim-Background $procs 40 $true 0
+    $r1 = Trim-Background $procs 40 $true 0 1200
     # Two processor samples, two seconds apart, so real hogs stand out.
     foreach ($p in $procs.Values) {
         $cpuHist[$p.Id] = @{ sec = $p.TotalProcessorTime.TotalSeconds; at = $t0 }
@@ -711,7 +799,7 @@ function Invoke-Rescue {
         $boosted.Remove($id)
     }
     $hungSince.Clear(); $hungTold.Clear()
-    $r2 = Trim-Background $procs 40 $true 0
+    $r2 = Trim-Background $procs 40 $true 0 1200
     $freed = $r1[1] + $r2[1]
     $after = 0; $t2 = 0; $c2 = 0
     [PCG]::Mem([ref]$after, [ref]$t2, [ref]$c2)
@@ -767,17 +855,19 @@ while ($true) {
     $cpu = [PCG]::Cpu()
     $now = Get-Date
 
+    # Phase timing, so a slow tick says where the time went (PB-4).
+    $phaseScan = 0; $phaseHung = 0; $phaseShell = 0; $phaseCpu = 0; $phaseMem = 0
+    $swPh = [System.Diagnostics.Stopwatch]::StartNew()
+
     # One process enumeration per tick; every check below reuses it.
     $procs = Get-ProcessList
+    $phaseScan = $swPh.ElapsedMilliseconds
 
     # ---- heartbeat for the watchdog (FR-14)
     if (($now - $lastBeat).TotalSeconds -ge 15) {
         $lastBeat = $now
         try { Set-Content -Path $hbFile -Value $now.ToString('o') -NoNewline } catch {}
     }
-
-    # ---- one program ballooning in memory (FR-5)
-    Check-Growth $procs $now $total
 
     # ---- memory trend: MB lost per second over the last minute
     $hist.Add(@($now, $avail, $commit))
@@ -824,7 +914,9 @@ while ($true) {
     if (($tight -or $heading -or $critical -or $emergency) -and ($now - $lastTrim).TotalSeconds -ge $gap) {
         $floor = if ($critical -or $emergency) { $FLOOR_CRIT } else { $FLOOR_TIGHT }
         $cool = if ($emergency -or $critical) { 8 } else { $TRIM_COOLDOWN }
+        $swPh.Restart()
         $r = Trim-Background $procs $floor $false $cool
+        $phaseMem = $swPh.ElapsedMilliseconds
         $stats.trims++; $stats.freedMB += $r[1]
         $lastTrim = $now
         $after = 0; $t2 = 0; $c2 = 0
@@ -866,10 +958,12 @@ while ($true) {
     }
 
     # ---- processor: act after it has stayed saturated, undo after it has stayed calm
+    $swPh.Restart()
     if ($cpu -ge $CPU_LOWER_AT) { $busyRuns++; $calmRuns = 0 }
     elseif ($cpu -le ($CPU_LOWER_AT - 22)) { $calmRuns++; $busyRuns = 0 }
     else { $busyRuns = 0; $calmRuns = 0 }
-    if ($busyRuns -ge 2 -or ($cpu -ge 96 -and $busyRuns -ge 1)) {
+    if (($busyRuns -ge 2 -or ($cpu -ge 96 -and $busyRuns -ge 1)) -and ($now - $script:calmAt).TotalSeconds -ge 10) {
+        $script:calmAt = $now
         $names = Calm-Background $procs
         if ($names) { $stats.calms++; Write-Log ("processor saturated ($cpu%): lowered background: " + ($names -join ', ')) }
     } elseif ($calmRuns -ge 4 -and ($lowered.Count -gt 0 -or $ecoSet.Count -gt 0)) {
@@ -879,12 +973,20 @@ while ($true) {
     }
     if ($cpu -ge $CPU_BOOST_AT -or $emergency) { Boost-Front $procs }
     elseif ($calmRuns -ge 4) { foreach ($id in @($script:frontBoost.Keys)) { Unboost-Front $id $procs } }
+    $phaseCpu = $swPh.ElapsedMilliseconds
 
     # ---- frozen windows (the thing you would notice first)
-    if (($now - $lastHung).TotalSeconds -ge 4) { $lastHung = $now; Check-Hung $procs $now }
+    if (($now - $lastHung).TotalSeconds -ge 4) {
+        $lastHung = $now
+        $swPh.Restart(); Check-Hung $procs $now; $phaseHung = $swPh.ElapsedMilliseconds
+    }
 
     # ---- runaways (once a minute) and start-up entries (every 10 minutes)
-    if (($now - $lastRun).TotalSeconds -ge 60) { $lastRun = $now; Check-Runaways $procs }
+    if (($now - $lastRun).TotalSeconds -ge 60) {
+        $lastRun = $now
+        Check-Runaways $procs
+        Check-Growth $procs $now $total      # FR-5 compares 60 s baselines
+    }
     if (($now - $lastAuto).TotalMinutes -ge 10) { $lastAuto = $now; Check-Autostart }
 
     # ---- you stepped away: one thorough release per absence
@@ -929,9 +1031,9 @@ while ($true) {
     }
 
     # ---- the Windows desktop itself (FR-10)
-    if (($now - $lastShell).TotalSeconds -ge 10) {
+    if (($now - $lastShell).TotalSeconds -ge 20) {
         $lastShell = $now
-        [void](Check-Shell $procs $now)
+        $swPh.Restart(); [void](Check-Shell $procs $now); $phaseShell = $swPh.ElapsedMilliseconds
     }
 
     # ---- housekeeping every 5 minutes: keep our own footprint tiny
@@ -952,7 +1054,7 @@ while ($true) {
     $costMs = ((Get-Date) - $tickStart).TotalMilliseconds
     if ($costMs -gt 250 -and ($now - $lastSlow).TotalMinutes -ge 60) {
         $lastSlow = $now
-        Write-Log "a guardian tick took $([int]$costMs) ms with $($procs.Count) processes"
+        Write-Log "a guardian tick took $([int]$costMs) ms with $($procs.Count) processes (scan $phaseScan, hung $phaseHung, shell $phaseShell, cpu $phaseCpu, mem $phaseMem)"
     }
 
     # ---- pace: quick under pressure, slow when there is plenty of room

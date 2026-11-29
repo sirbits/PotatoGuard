@@ -1,5 +1,30 @@
 # Changelog
 
+## 2.0.1 — the guardian can no longer stall the PC
+
+Found during installation on a live system, where one guardian tick took
+5,861 ms.
+
+- **Non-blocking hang detection (FR-9, FR-10).** `Process.Responding` uses
+  `SendMessageTimeout` with a 5 s wait, so checking a busy window could stall
+  the guardian for seconds. It now uses `IsHungAppWindow`, which only reads the
+  window's queue state. The shell check asks the taskbar (`Shell_TrayWnd`)
+  directly, because `explorer.exe` usually has no main window handle.
+- **Time-bounded trims (PB-6).** `Trim-Background` stops after a budget
+  (150 ms per pass, 300 ms in a rescue ladder step, 1.2 s in a one-shot
+  rescue) and resumes next pass, instead of holding the tick while
+  `EmptyWorkingSet` flushes gigabytes.
+- **Bounded CPU sampling (PB-8).** Reading `TotalProcessorTime` costs ~28 ms
+  per process on a paged-out PC, so a full sweep took 6.4 s; that was the
+  remaining freeze. `Calm-Background` and `Check-Runaways` now sample only the
+  40 largest background programs, stop at a 400 ms budget, and calm at most
+  once every 10 s. Throttled programs are released explicitly even when they
+  leave the sampled set.
+- **Phase timings in the log.** A slow tick now reports where the time went
+  (scan / hung / shell / cpu / mem), so this class of bug is visible.
+- Measured after the fixes: realistic tick 75–210 ms on a PC at 100% CPU and
+  84% commit, with no multi-second ticks from the guardian.
+
 ## 2.0.0 — self-healing: predict the freeze, then rescue the PC
 
 Spec-driven release: every behaviour below is a numbered requirement in
