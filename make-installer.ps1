@@ -10,8 +10,14 @@
 #   PotatoGuard-Setup.exe /S [args]    silent: no window, runs install.ps1, exits with its code
 #   PotatoGuard-Setup.exe /verify      unpack only, leave a manifest, install nothing
 #
-# The window never spawns a console: install.ps1 runs hidden with both pipes
-# drained, and its ">> [n/5] ..." lines drive the progress bar.
+# Antivirus friendliness, on purpose:
+#   * scripts are embedded as readable text, not base64 blobs, so the EXE
+#     contains the same code a reviewer can read in the repository;
+#   * the payload is unpacked to %LOCALAPPDATA%\PotatoGuard\setup and kept
+#     there (it is where uninstall.ps1 lives), not to %TEMP% and deleted;
+#   * only the icon and the picture are stored as bytes.
+#   It is still an unsigned binary: SmartScreen can ask for confirmation, and
+#   signing it with a real certificate is the only way to remove that.
 param(
     [string]$Version = '1.0.0',
     [string]$OutDir = (Join-Path $PSScriptRoot 'dist')
@@ -30,18 +36,27 @@ $payload = @(
     'start.vbs', 'rescue.vbs', 'watchdog.ps1', 'watchdog.vbs',
     'potatoguard.ico', 'potatoguard.png', 'README.md', 'CHANGELOG.md', 'SPEC.md', 'LICENSE'
 )
-$present = @()
+$textExt = @('.ps1', '.vbs', '.md', '.txt', '.lic')
+$textNames = @(); $textBody = @()
+$binNames = @(); $binBody = @()
+$count = 0
+
 foreach ($f in $payload) {
     $p = Join-Path $here $f
-    if (Test-Path $p) { $present += $f } else { "skipping missing $f" }
-}
-
-$names = @()
-$data = @()
-foreach ($f in $present) {
-    $bytes = [System.IO.File]::ReadAllBytes((Join-Path $here $f))
-    $names += '"' + $f + '"'
-    $data += '"' + [Convert]::ToBase64String($bytes) + '"'
+    if (-not (Test-Path $p)) { "skipping missing $f"; continue }
+    $count++
+    $ext = [System.IO.Path]::GetExtension($f).ToLowerInvariant()
+    if ($textExt -contains $ext) {
+        $text = [System.IO.File]::ReadAllText($p)
+        $text = $text -replace "`r`n", "`n"
+        $textNames += '"' + $f + '"'
+        # C# verbatim string: opens with @" and closes with a single quote.
+        $textBody += '@"' + ($text -replace '"', '""') + '"'
+    } else {
+        $bytes = [System.IO.File]::ReadAllBytes($p)
+        $binNames += '"' + $f + '"'
+        $binBody += '"' + [Convert]::ToBase64String($bytes) + '"'
+    }
 }
 
 $template = @'
@@ -66,25 +81,36 @@ using System.Windows.Forms;
 static class Program
 {
     public const string Version = "__VER__";
-    const string Folder = "PotatoGuard-setup";
 
-    static readonly string[] Names = new string[] { __NAMES__ };
-    static readonly string[] Data  = new string[] { __DATA__ };
+    // Readable text first, then the two binary files.
+    static readonly string[] TextNames = new string[] { __TEXT_NAMES__ };
+    static readonly string[] TextBody  = new string[] { __TEXT_BODY__ };
+    static readonly string[] BinNames  = new string[] { __BIN_NAMES__ };
+    static readonly string[] BinBody   = new string[] { __BIN_BODY__ };
+
+    public static string SetupDir()
+    {
+        string baseDir = Path.Combine(
+            Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "PotatoGuard");
+        return Path.Combine(baseDir, "setup");
+    }
 
     public static string Unpack()
     {
-        string dir = Path.Combine(Path.GetTempPath(), Folder);
-        if (Directory.Exists(dir)) { try { Directory.Delete(dir, true); } catch { } }
+        string dir = SetupDir();
         Directory.CreateDirectory(dir);
-        for (int i = 0; i < Names.Length; i++)
-            File.WriteAllBytes(Path.Combine(dir, Names[i]), Convert.FromBase64String(Data[i]));
+        UTF8Encoding utf8 = new UTF8Encoding(false);
+        for (int i = 0; i < TextNames.Length; i++)
+            File.WriteAllText(Path.Combine(dir, TextNames[i]), TextBody[i], utf8);
+        for (int i = 0; i < BinNames.Length; i++)
+            File.WriteAllBytes(Path.Combine(dir, BinNames[i]), Convert.FromBase64String(BinBody[i]));
         return dir;
     }
 
     public static byte[] Raw(string name)
     {
-        for (int i = 0; i < Names.Length; i++)
-            if (Names[i] == name) return Convert.FromBase64String(Data[i]);
+        for (int i = 0; i < BinNames.Length; i++)
+            if (BinNames[i] == name) return Convert.FromBase64String(BinBody[i]);
         return null;
     }
 
@@ -118,7 +144,7 @@ static class Program
 
         if (verify)
         {
-            File.WriteAllText(Path.Combine(dir, "manifest.txt"), Version + Environment.NewLine + string.Join(Environment.NewLine, Names));
+            File.WriteAllText(Path.Combine(dir, "manifest.txt"), Version + Environment.NewLine + string.Join(Environment.NewLine, TextNames) + Environment.NewLine + string.Join(Environment.NewLine, BinNames));
             return 0;
         }
 
@@ -138,9 +164,7 @@ static class Program
                 // stdout pipe and outlives the script, so a parameterless
                 // WaitForExit would block until that guardian is killed.
                 if (!p.WaitForExit(180000)) { try { p.Kill(); } catch { } return 1; }
-                int code = p.ExitCode;
-                try { Directory.Delete(dir, true); } catch { }
-                return code;
+                return p.ExitCode;
             }
         }
 
@@ -439,7 +463,6 @@ class SetupForm : Form
         _go.Click += CloseClick;
 
         Invalidate();
-        try { Directory.Delete(_dir, true); } catch { }
     }
 
     void CloseClick(object s, EventArgs e) { Close(); }
@@ -452,7 +475,12 @@ class SetupForm : Form
 }
 '@
 
-$cs = $template.Replace('__VER__', $Version).Replace('__NAMES__', ($names -join ', ')).Replace('__DATA__', ($data -join ', '))
+$cs = $template.
+    Replace('__VER__', $Version).
+    Replace('__TEXT_NAMES__', ($textNames -join ', ')).
+    Replace('__TEXT_BODY__', ($textBody -join ', ')).
+    Replace('__BIN_NAMES__', ($binNames -join ', ')).
+    Replace('__BIN_BODY__', ($binBody -join ', '))
 
 $work = Join-Path ([IO.Path]::GetTempPath()) 'pg-installer-build'
 New-Item -ItemType Directory -Force -Path $work | Out-Null
@@ -469,5 +497,5 @@ if (-not (Test-Path $exe)) { throw 'csc reported success but produced no EXE' }
 
 $size = (Get-Item $exe).Length
 "setup written: $exe"
-"payload files: $($present.Count)"
+"payload files: $count ($($textNames.Count) text, $($binNames.Count) binary)"
 "size: $size bytes ($([Math]::Round($size / 1KB, 1)) KB)"

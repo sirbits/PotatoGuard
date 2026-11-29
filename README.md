@@ -108,11 +108,30 @@ Each service, task and setting is shown with its state now and what it was befor
 
 ## Uninstall
 
+The setup keeps a readable copy of every script in
+`%LOCALAPPDATA%\PotatoGuard\setup`, so this works long after the download:
+
 ```powershell
-powershell -ExecutionPolicy Bypass -File uninstall.ps1
+powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\PotatoGuard\setup\uninstall.ps1"
 ```
 
 Every service, task and setting goes back to what it was before, from the record PotatoGuard kept when it first ran.
+
+## Antivirus and SmartScreen
+
+The setup is unsigned, and nothing in it is packed, encrypted or obfuscated: the
+scripts are embedded as plain text (the same files as in this repository) and
+unpacked to `%LOCALAPPDATA%\PotatoGuard\setup`, not to a temp folder that gets
+deleted. A fresh build scans clean in Windows Defender on the machine that
+builds it.
+
+- SmartScreen may still ask the first time, because the file is new and
+  unsigned: choose **More info -> Run anyway**.
+- If another antivirus quarantines it, that is a false positive. Report the file
+  to the vendor, or rebuild it yourself from this repository with
+  `make-installer.ps1`.
+- Only a real code-signing certificate removes the warning for everyone; that is
+  a purchase, not a code change.
 
 ## License
 
