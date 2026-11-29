@@ -17,6 +17,9 @@ $task = 'PC Guardian'
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 Copy-Item (Join-Path $here 'guardian.ps1') $dir -Force
 Copy-Item (Join-Path $here 'start.vbs') $dir -Force
+Copy-Item (Join-Path $here 'rescue.vbs') $dir -Force
+Copy-Item (Join-Path $here 'watchdog.ps1') $dir -Force
+Copy-Item (Join-Path $here 'watchdog.vbs') $dir -Force
 
 # stop a copy that is already running, so the new one takes over
 Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
@@ -27,11 +30,37 @@ $vbs      = Join-Path $dir 'start.vbs'
 $me       = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 $action   = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "`"$vbs`""
 $trigger  = New-ScheduledTaskTrigger -AtLogOn -User $me
-$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
+# Always on, without touching a healthy guardian: it starts at logon and runs
+# its own loop. Windows restarts the task only if the process exits, and the
+# watchdog restarts it only if its heartbeat goes stale. Nothing polls it.
+$settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) `
+    -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $settings -Force `
     -Description 'PotatoGuard: keeps this PC responsive. Log: %ProgramData%\PCGuardian\guardian.log' | Out-Null
 Start-ScheduledTask -TaskName $task
 "Live guardian installed and started. Log: $dir\guardian.log"
+
+# ---- watchdog: restarts the guardian if it ever hangs or dies (FR-14) ----
+$wdAction   = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "`"$(Join-Path $dir 'watchdog.vbs')`""
+$wdTrigger  = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Minutes 10)
+$wdSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
+Register-ScheduledTask -TaskName 'PC Guardian Watchdog' -Action $wdAction -Trigger $wdTrigger -Settings $wdSettings -Force `
+    -Description 'PotatoGuard: restarts the guardian if its heartbeat goes stale.' | Out-Null
+
+# ---- Start Menu shortcut for a one-shot rescue (FR-12) -------------------
+try {
+    $menu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
+    $lnk  = Join-Path $menu 'PotatoGuard Rescue.lnk'
+    $shell = New-Object -ComObject WScript.Shell
+    $sc = $shell.CreateShortcut($lnk)
+    $sc.TargetPath        = 'wscript.exe'
+    $sc.Arguments         = "`"$(Join-Path $dir 'rescue.vbs')`""
+    $sc.WorkingDirectory  = $dir
+    $sc.IconLocation      = 'taskmgr.exe,0'
+    $sc.Description       = 'Release memory and priority pressure now, without restarting the PC.'
+    $sc.Save()
+    "Start Menu shortcut: $lnk"
+} catch { "Start Menu shortcut not created: $($_.Exception.Message)" }
 
 # ---- admin part (services, telemetry tasks, Windows Update pause) --------
 if ($NoAdminPart) { 'Admin part skipped.'; exit 0 }

@@ -1,7 +1,19 @@
-# PotatoGuard 1.1.0 - high-aggression mode.
+# PotatoGuard 2.0.0 - self-healing, high-aggression mode.
 #
-# Goal: no lag and no freezing on a low-memory / slow Windows PC. It acts well
-# BEFORE the PC runs out of memory or processor time and reacts within seconds.
+# Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
+# pressure and acts BEFORE the PC runs out of memory or processor time, and it
+# rescues a PC that has already stalled, so you never have to restart it.
+#
+#   Self-healing
+#     * Predicts, from a least-squares trend of free memory and commit, when
+#       the PC would run out, and acts 75 s before that point.
+#     * Catches one program that balloons in memory within a minute.
+#     * Restarts the Windows desktop if it stops responding for 20 s.
+#     * Heartbeat + watchdog: if the guardian itself hangs or dies, a separate
+#       scheduled task restarts it within minutes.
+#     * Recovery journal: %ProgramData%\PCGuardian\recovery.log (JSON lines).
+#     * One-shot rescue for a PC that is lagging now: run rescue.vbs, or
+#       guardian.ps1 -Rescue. It relieves pressure immediately and exits.
 #
 #   Memory (aggressive)
 #     * Watches how fast free memory falls. At the first sign of a downward
@@ -33,19 +45,34 @@
 #     * Runs itself at BelowNormal priority with a small working set.
 #     * 2 s tick under pressure, 10 s normally, 20 s when you are away.
 #
-# It never ends a program you are using and never changes a setting.
+# It never ends a program you are using and never changes a setting. The one
+# exception is the Windows desktop (explorer.exe), restarted only after it has
+# already stopped responding, because that is what rescues a frozen shell.
 # Log: %ProgramData%\PCGuardian\guardian.log
+# Recovery journal: %ProgramData%\PCGuardian\recovery.log
 # Stop it for this session:  Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" | ? CommandLine -match 'guardian.ps1' | % { Stop-Process -Id $_.ProcessId }
 # Remove it for good:        Unregister-ScheduledTask -TaskName 'PC Guardian' -Confirm:$false
 
-$VERSION = '1.1.0'
+param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then exit
+
+$VERSION = '2.0.0'
 $ErrorActionPreference = 'SilentlyContinue'
 $dir = Join-Path $env:ProgramData 'PCGuardian'
 $log = Join-Path $dir 'guardian.log'
+$journal = Join-Path $dir 'recovery.log'
+$hbFile = Join-Path $dir 'heartbeat.txt'
 
-$created = $false
-$mutex = New-Object System.Threading.Mutex($true, 'PCGuardianSingleInstance', [ref]$created)
-if (-not $created) { exit }
+# One resident guardian per user; rescue has its own lock so it also works
+# while the guardian is running.
+if ($Rescue) {
+    $created = $false
+    $mutex = New-Object System.Threading.Mutex($true, 'PotatoGuardRescue', [ref]$created)
+    if (-not $created) { exit }
+} else {
+    $created = $false
+    $mutex = New-Object System.Threading.Mutex($true, 'PCGuardianSingleInstance', [ref]$created)
+    if (-not $created) { exit }
+}
 
 # The guardian must never be the reason the PC feels slow.
 try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNormal' } catch {}
@@ -120,6 +147,19 @@ function Write-Log($text) {
     } catch {}
 }
 
+function Write-Journal($kind, $text) {
+    # FR-13: one JSON object per line, bounded, so it can never grow forever.
+    try {
+        $a = 0; $t = 0; $c = 0
+        [PCG]::Mem([ref]$a, [ref]$t, [ref]$c)
+        $line = [ordered]@{ at = (Get-Date).ToString('o'); kind = $kind; freeMB = $a; commitPct = $c; detail = $text }
+        Add-Content -Path $journal -Value ($line | ConvertTo-Json -Compress)
+        if ((Test-Path $journal) -and (Get-Item $journal).Length -gt 200KB) {
+            Set-Content -Path $journal -Value (Get-Content $journal -Tail 300)
+        }
+    } catch {}
+}
+
 $script:tray = $null
 function Show-Notice($title, $text) {
     try {
@@ -154,6 +194,17 @@ $EMERG_FREE  = 350     # MB free -> emergency
 $CRIT_COMMIT = 90      # % committed -> critical
 $TIGHT_COMMIT = 82
 $EMERG_COMMIT = 96
+
+# Scale the MB floors to this PC's RAM (FR-3): the same guardian works on a
+# 4 GB tablet and a 32 GB desktop. Commit thresholds are percentages already.
+$probeA = 0; $probeT = 0; $probeC = 0
+[PCG]::Mem([ref]$probeA, [ref]$probeT, [ref]$probeC)
+if ($probeT -gt 0) {
+    $EMERG_FREE = [Math]::Max(250, [int]($probeT * 0.015))
+    $CRIT_FREE  = [Math]::Max(450, [int]($probeT * 0.04))
+    $TIGHT_FREE = [Math]::Max(800, [int]($probeT * 0.08))
+}
+
 $GAP_EMERG   = 4       # s between trims when emergency
 $GAP_CRIT    = 6
 $GAP_TIGHT   = 12
@@ -179,10 +230,54 @@ function Front-Name {
     return @($fp, $n)
 }
 
+$script:topCache = @()
+$script:topAt = [datetime]::MinValue
+
 function Top-Users($procs) {
-    $procs.Values | Group-Object Name | ForEach-Object {
-        [pscustomobject]@{ Name = $_.Name; MB = [int](($_.Group | Measure-Object WorkingSet64 -Sum).Sum / 1MB) }
-    } | Sort-Object MB -Descending | Select-Object -First 3
+    # Single pass, cached for 10 s. Group-Object + Measure-Object measured 474 ms
+    # with 220+ processes -- on a 2 s tick that would itself be a stutter, which
+    # is exactly what this program exists to prevent (PB-4). This is ~40 ms.
+    if ($script:topCache.Count -gt 0 -and ((Get-Date) - $script:topAt).TotalSeconds -lt 10) {
+        return $script:topCache
+    }
+    $sum = @{}
+    foreach ($p in $procs.Values) {
+        if (-not $p.Name) { continue }
+        $sum[$p.Name] = [int]$sum[$p.Name] + [int]($p.WorkingSet64 / 1MB)
+    }
+    # Top three in the same pass: Sort-Object over dictionary entries measured
+    # another ~180 ms. Plain comparisons are O(n) and free.
+    $n1 = ''; $m1 = -1; $n2 = ''; $m2 = -1; $n3 = ''; $m3 = -1
+    foreach ($kv in $sum.GetEnumerator()) {
+        $v = [int]$kv.Value; $k = [string]$kv.Key
+        if ($v -gt $m1) { $m3 = $m2; $n3 = $n2; $m2 = $m1; $n2 = $n1; $m1 = $v; $n1 = $k }
+        elseif ($v -gt $m2) { $m3 = $m2; $n3 = $n2; $m2 = $v; $n2 = $k }
+        elseif ($v -gt $m3) { $m3 = $v; $n3 = $k }
+    }
+    $out = @()
+    if ($m1 -ge 0) { $out += [pscustomobject]@{ Name = $n1; MB = $m1 } }
+    if ($m2 -ge 0) { $out += [pscustomobject]@{ Name = $n2; MB = $m2 } }
+    if ($m3 -ge 0) { $out += [pscustomobject]@{ Name = $n3; MB = $m3 } }
+    $script:topCache = $out
+    $script:topAt = Get-Date
+    return $script:topCache
+}
+
+# Least-squares slope of a (time, value) series, in value units per second.
+# Used to predict when free memory or commit would reach its floor (FR-2).
+function Get-Trend($hist, $index) {
+    $n = $hist.Count
+    if ($n -lt 3) { return 0.0 }
+    $t0 = $hist[0][0]
+    $sx = 0.0; $sy = 0.0; $sxy = 0.0; $sxx = 0.0
+    foreach ($pt in $hist) {
+        $x = ($pt[0] - $t0).TotalSeconds
+        $y = [double]$pt[$index]
+        $sx += $x; $sy += $y; $sxy += $x * $y; $sxx += $x * $x
+    }
+    $den = ($n * $sxx) - ($sx * $sx)
+    if ($den -eq 0) { return 0.0 }
+    return (($n * $sxy) - ($sx * $sy)) / $den
 }
 
 function Trim-Background($procs, $floorMB, $deep = $false, $cooldown = $TRIM_COOLDOWN) {
@@ -222,6 +317,27 @@ function Trim-Background($procs, $floorMB, $deep = $false, $cooldown = $TRIM_COO
         } catch {}
     }
     return @($count, [int]($freed / 1MB), $frontName)
+}
+
+$wsBase = @{}     # pid -> @{ ws; at } the previous growth sample
+
+function Check-Growth($procs, $now, $totalMB) {
+    # FR-5: one program that balloons is caught before it eats the PC.
+    $capMB = [Math]::Max(200, [int]($totalMB * 0.03))
+    foreach ($p in $procs.Values) {
+        if ($p.Id -eq $PID -or $never -contains $p.Name) { continue }
+        $b = $wsBase[$p.Id]
+        if ($null -eq $b) { $wsBase[$p.Id] = @{ ws = $p.WorkingSet64; at = $now }; continue }
+        if (($now - $b.at).TotalSeconds -lt 60) { continue }
+        $growMB = [int](($p.WorkingSet64 - $b.ws) / 1MB)
+        $wsBase[$p.Id] = @{ ws = $p.WorkingSet64; at = $now }
+        if ($growMB -lt $capMB) { continue }
+        $before = $p.WorkingSet64
+        try { [void][PCG]::EmptyWorkingSet($p.Handle); $p.Refresh() } catch {}
+        $freed = [int](($before - $p.WorkingSet64) / 1MB)
+        Write-Log "$($p.Name) grew $growMB MB in a minute: released $freed MB before it could cause a freeze"
+        Write-Journal 'growth' "$($p.Name) grew ${growMB}MB in 60s; released ${freed}MB"
+    }
 }
 
 function Calm-Background($procs) {
@@ -401,6 +517,41 @@ function Check-Hung($procs, $now) {
     }
 }
 
+# ---- the Windows desktop itself (FR-10) -----------------------------------
+$script:shellHungSince = $null
+$script:shellTold = $false
+
+function Check-Shell($procs, $now, $force = $false) {
+    # A frozen taskbar/desktop is the most common "PC is frozen" experience.
+    # Windows starts a fresh explorer.exe by itself once the hung one is gone.
+    $ex = @($procs.Values | Where-Object { $_.Name -eq 'explorer' })
+    if ($ex.Count -eq 0) {
+        if ($force) {
+            Start-Process explorer.exe
+            Write-Log 'the Windows desktop was not running: started it'
+            Write-Journal 'shell-start' 'explorer.exe was missing and has been started'
+        }
+        return $false
+    }
+    $hung = $false
+    try { $hung = -not $ex[0].Responding } catch {}
+    if (-not $hung) { $script:shellHungSince = $null; $script:shellTold = $false; return $false }
+    if ($null -eq $script:shellHungSince) { $script:shellHungSince = $now; return $false }
+    if (($now - $script:shellHungSince).TotalSeconds -lt 20) { return $false }
+
+    Write-Log 'the Windows desktop stopped responding for 20 s: restarting it'
+    Write-Journal 'shell-restart' 'explorer.exe stopped responding for 20 s; shell restarted'
+    Stop-Process -Name explorer -Force
+    Start-Sleep -Seconds 2
+    if (-not (Get-Process -Name explorer -ErrorAction SilentlyContinue)) { Start-Process explorer.exe }
+    $script:shellHungSince = $null
+    if (-not $script:shellTold) {
+        $script:shellTold = $true
+        Show-Notice 'Desktop recovered' 'The Windows desktop had stopped responding, so PotatoGuard restarted it. You do not need to restart the PC.'
+    }
+    return $true
+}
+
 # ---- the program in front gets the processor first ------------------------
 function Unboost-Front($id, $procs) {
     $p = $null
@@ -501,6 +652,83 @@ function Check-Autostart {
     Set-Content $knownFile $known
 }
 
+# ---- rescue ladder and one-shot rescue (FR-11, FR-12) --------------------
+$script:lastRescueNotice = [datetime]::MinValue
+
+function Invoke-RescueLevel($level, $procs, $now, $avail, $commit, $reason) {
+    # L1 is the periodic release in the main loop. L2 adds processor relief,
+    # L3 adds a hard deep release and shell rescue. Deep trims are deliberately
+    # rare so reclamation never becomes the stutter.
+    # Naming the top consumers costs ~100 ms, so it is only done for the L3
+    # notice and journal -- not on every pass (PB-4).
+    $freed = 0; $calmed = 0
+    $floor = if ($level -ge 2) { 40 } else { 80 }
+    $cool  = if ($level -ge 2) { 8 } else { 20 }
+    $r = Trim-Background $procs $floor ($level -ge 3) $cool
+    $freed += $r[1]
+    if ($level -ge 2) {
+        $calmed = @(Calm-Background $procs).Count
+        Boost-Front $procs
+    }
+    if ($level -ge 3) {
+        [void](Check-Shell $procs $now $true)
+        $top = (Top-Users $procs | ForEach-Object { "$($_.Name) $($_.MB) MB" }) -join ', '
+        if (($now - $script:lastRescueNotice).TotalMinutes -ge 10) {
+            $script:lastRescueNotice = $now
+            Show-Notice 'PotatoGuard rescued the PC' "Released $freed MB and calmed $calmed background programs, so you do not have to restart. Biggest: $top"
+        }
+        Write-Journal "rescue-L$level" "$reason; freed ${freed}MB; calmed $calmed; top: $top"
+    }
+    Write-Log "rescue level $level ($reason): freed $freed MB, calmed $calmed background programs"
+    return $freed
+}
+
+function Invoke-Rescue {
+    # One immediate, bounded pass for a PC that is lagging right now.
+    $t0 = Get-Date
+    $avail = 0; $total = 0; $commit = 0
+    [PCG]::Mem([ref]$avail, [ref]$total, [ref]$commit)
+    $procs = Get-ProcessList
+    $r1 = Trim-Background $procs 40 $true 0
+    # Two processor samples, two seconds apart, so real hogs stand out.
+    foreach ($p in $procs.Values) {
+        $cpuHist[$p.Id] = @{ sec = $p.TotalProcessorTime.TotalSeconds; at = $t0 }
+    }
+    Start-Sleep -Seconds 2
+    $procs = Get-ProcessList
+    $names = @(Calm-Background $procs)
+    Boost-Front $procs
+    Check-Hung $procs (Get-Date)
+    [void](Check-Shell $procs (Get-Date) $true)
+    # Hold the relief long enough for the foreground to breathe, then put every
+    # priority back: a rescue leaves no lasting state behind.
+    Start-Sleep -Seconds 5
+    $procs = Get-ProcessList
+    [void](Restore-Priorities $procs)
+    foreach ($id in @($script:frontBoost.Keys)) { Unboost-Front $id $procs }
+    foreach ($id in @($boosted.Keys)) {
+        try { (Get-Process -Id $id -ErrorAction Stop).PriorityClass = $boosted[$id] } catch {}
+        $boosted.Remove($id)
+    }
+    $hungSince.Clear(); $hungTold.Clear()
+    $r2 = Trim-Background $procs 40 $true 0
+    $freed = $r1[1] + $r2[1]
+    $after = 0; $t2 = 0; $c2 = 0
+    [PCG]::Mem([ref]$after, [ref]$t2, [ref]$c2)
+    $secs = [int]((Get-Date) - $t0).TotalSeconds
+    Write-Log "one-shot rescue: freed $freed MB, calmed $($names.Count) programs in ${secs} s; free now $after MB, commit $c2%"
+    Write-Journal 'rescue-now' "freed ${freed}MB; calmed $($names.Count); free $after MB; commit $c2%"
+    if ($freed -lt 20 -and $names.Count -eq 0) {
+        Show-Notice 'PotatoGuard rescue finished' "Nothing heavy was holding memory back. Free memory is $after MB. If it still lags, a program is stuck: close it."
+    } else {
+        Show-Notice 'PotatoGuard rescued the PC' "Released $freed MB and calmed $($names.Count) background programs. Free memory is now $after MB."
+    }
+    return $freed
+}
+
+# -Rescue: run one rescue pass and exit (used by rescue.vbs).
+if ($Rescue) { [void](Invoke-Rescue); exit 0 }
+
 # ---- daily summary --------------------------------------------------------
 $stats = @{ trims = 0; freedMB = 0; calms = 0; day = (Get-Date).Date }
 function Roll-Day($now) {
@@ -513,9 +741,15 @@ $lastRun = [datetime]::MinValue
 $lastAuto = [datetime]::MinValue
 $lastHung = [datetime]::MinValue
 $lastHouse = [datetime]::MinValue
+$lastBeat = [datetime]::MinValue
+$lastShell = [datetime]::MinValue
+$lastSlow = [datetime]::MinValue
+$script:lastRescue = [datetime]::MinValue
+$script:emergencySince = Get-Date
+$script:stalls = New-Object System.Collections.Generic.List[object]
 $idleDone = $false
 
-Write-Log "started $VERSION (aggressive)"
+Write-Log "started $VERSION (self-healing, aggressive)"
 [void][PCG]::Cpu()
 $lastTrim = [datetime]::MinValue
 $lastWarn = [datetime]::MinValue
@@ -536,32 +770,53 @@ while ($true) {
     # One process enumeration per tick; every check below reuses it.
     $procs = Get-ProcessList
 
+    # ---- heartbeat for the watchdog (FR-14)
+    if (($now - $lastBeat).TotalSeconds -ge 15) {
+        $lastBeat = $now
+        try { Set-Content -Path $hbFile -Value $now.ToString('o') -NoNewline } catch {}
+    }
+
+    # ---- one program ballooning in memory (FR-5)
+    Check-Growth $procs $now $total
+
     # ---- memory trend: MB lost per second over the last minute
-    $hist.Add(@($now, $avail))
+    $hist.Add(@($now, $avail, $commit))
     while ($hist.Count -gt 0 -and ($now - $hist[0][0]).TotalSeconds -gt 60) { $hist.RemoveAt(0) }
     $fall = 0.0
     if ($hist.Count -ge 2) {
         $span = ($now - $hist[0][0]).TotalSeconds
         if ($span -gt 6) { $fall = ($hist[0][1] - $avail) / $span }
     }
-    $secondsLeft = if ($fall -gt 2) { ($avail - 400) / $fall } else { 99999 }
+    # Prediction (FR-2): the least-squares trend of free memory AND commit says
+    # when the PC would run out, so relief starts while it can still keep up.
+    $slope = Get-Trend $hist 1
+    $commitSlope = Get-Trend $hist 2
+    if ($slope -lt 0) { $fall = [Math]::Max($fall, -$slope) }
+    $leftFree   = if ($slope -lt -0.5) { ($avail - $EMERG_FREE) / (-$slope) } else { 99999 }
+    $leftCommit = if ($commitSlope -gt 0.02) { (97 - $commit) / $commitSlope } else { 99999 }
+    $secondsLeft = [Math]::Min($leftFree, $leftCommit)
 
     $emergency = ($avail -lt $EMERG_FREE) -or ($commit -ge $EMERG_COMMIT)
     $critical = ($avail -lt $CRIT_FREE) -or ($commit -ge $CRIT_COMMIT)
     $tight = ($avail -lt $TIGHT_FREE) -or ($commit -ge $TIGHT_COMMIT)
-    $heading = ($secondsLeft -lt 45) -and ($avail -lt 2800)      # on course to run out within 45 s
+    $heading = ($secondsLeft -lt 75) -and ($avail -lt 2800)      # on course to run out within 75 s
 
     # Did Windows stop scheduling us? That means the PC stalled under pressure.
+    $stallNow = $false
     if ($script:lastTick) {
         $late = ($tickStart - $script:lastTick).TotalMilliseconds - ($sleep * 1000)
         if ($late -gt 6000 -and ($now - $lastStall).TotalSeconds -ge 15) {
             $lastStall = $now
+            $stallNow = $true
             Write-Log ("guardian woke $([int]$late) ms late: the PC was stalled; acting now")
+            Write-Journal 'stall' "woke $([int]$late) ms late; free ${avail}MB; commit ${commit}%"
+            $script:stalls.Add($now)
             $r = Trim-Background $procs 60 $false 0
             $stats.trims++; $stats.freedMB += $r[1]
             $lastTrim = $now
         }
     }
+    while ($script:stalls.Count -gt 0 -and ($now - $script:stalls[0]).TotalMinutes -gt 10) { $script:stalls.RemoveAt(0) }
     $script:lastTick = Get-Date
 
     # ---- memory: release what background programs hold but do not need
@@ -576,6 +831,9 @@ while ($true) {
         [PCG]::Mem([ref]$after, [ref]$t2, [ref]$c2)
         $why = if ($emergency) { 'emergency' } elseif ($critical) { 'critical' } elseif ($heading -and -not $tight) { "falling $([int]$fall) MB/s, about $([int]$secondsLeft) s left" } else { 'tight' }
         Write-Log ("memory $why (free $avail MB, commit $commit%): released $($r[1]) MB from $($r[0]) background programs; free now $after MB; in front: $($r[2])")
+        if ($critical -or $emergency) {
+            Write-Journal 'memory' "$why; released $($r[1])MB from $($r[0]) programs; free $after MB; in front: $($r[2])"
+        }
         $hist.Clear()
     }
 
@@ -584,6 +842,27 @@ while ($true) {
         Show-Notice 'Memory is almost full' "Close something you are not using to avoid a freeze. Biggest: $top"
         Write-Log "memory critical: notice shown; biggest: $top"
         $lastWarn = $now
+    }
+
+    # ---- rescue ladder (FR-11): L1 is the periodic release above; escalate when
+    # the PC is critical, out of memory, or has just stalled.
+    $level = 0; $ladderWhy = ''
+    if ($stallNow) { $level = 3; $ladderWhy = 'the PC stalled' }
+    elseif ($emergency) {
+        if (($now - $script:emergencySince).TotalSeconds -ge 60) {
+            $level = 3; $ladderWhy = "emergency for over a minute ($avail MB free, $commit% commit)"
+        } else {
+            $level = 2; $ladderWhy = "emergency ($avail MB free, $commit% commit)"
+        }
+    }
+    elseif ($critical) { $level = 2; $ladderWhy = "critical ($avail MB free, $commit% commit)" }
+    if (-not $emergency) { $script:emergencySince = $now }
+    $ladderGap = if ($level -ge 3) { 30 } else { 15 }
+    if ($level -gt 0 -and ($now - $script:lastRescue).TotalSeconds -ge $ladderGap) {
+        $script:lastRescue = $now
+        $freed = Invoke-RescueLevel $level $procs $now $avail $commit $ladderWhy
+        $lastTrim = $now
+        $stats.freedMB += $freed
     }
 
     # ---- processor: act after it has stayed saturated, undo after it has stayed calm
@@ -649,6 +928,12 @@ while ($true) {
         } else { $btIdleSince = $null }
     }
 
+    # ---- the Windows desktop itself (FR-10)
+    if (($now - $lastShell).TotalSeconds -ge 10) {
+        $lastShell = $now
+        [void](Check-Shell $procs $now)
+    }
+
     # ---- housekeeping every 5 minutes: keep our own footprint tiny
     if (($now - $lastHouse).TotalMinutes -ge 5) {
         $lastHouse = $now
@@ -660,6 +945,14 @@ while ($true) {
         if ($skipUntil.Count -gt 200) {
             foreach ($k in @($skipUntil.Keys)) { if ($skipUntil[$k] -lt $now) { $skipUntil.Remove($k) } }
         }
+        foreach ($id in @($wsBase.Keys)) { if (-not $procs.ContainsKey($id)) { $wsBase.Remove($id) } }
+    }
+
+    # ---- self-cost guard (PB-4): a tick that took too long is logged once an hour
+    $costMs = ((Get-Date) - $tickStart).TotalMilliseconds
+    if ($costMs -gt 250 -and ($now - $lastSlow).TotalMinutes -ge 60) {
+        $lastSlow = $now
+        Write-Log "a guardian tick took $([int]$costMs) ms with $($procs.Count) processes"
     }
 
     # ---- pace: quick under pressure, slow when there is plenty of room

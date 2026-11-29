@@ -6,7 +6,9 @@ Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
     Where-Object { $_.CommandLine -match 'PCGuardian\\guardian\.ps1' } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force }
 Unregister-ScheduledTask -TaskName 'PC Guardian' -Confirm:$false
-'Live guardian stopped and removed.'
+Unregister-ScheduledTask -TaskName 'PC Guardian Watchdog' -Confirm:$false
+Remove-Item (Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs\PotatoGuard Rescue.lnk') -Force -ErrorAction SilentlyContinue
+'Live guardian and watchdog stopped and removed.'
 
 $pf    = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
 $admin = Join-Path $pf 'PCGuardian\guardian-admin.ps1'

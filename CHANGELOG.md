@@ -1,5 +1,44 @@
 # Changelog
 
+## 2.0.0 — self-healing: predict the freeze, then rescue the PC
+
+Spec-driven release: every behaviour below is a numbered requirement in
+[SPEC.md](SPEC.md).
+
+### Predict and prevent
+
+- **Forecast instead of reaction (FR-2).** A least-squares trend of free memory
+  and commit predicts when each would reach its emergency floor; relief starts
+  at a 75-second horizon instead of a 45-second fallback estimate.
+- **Adaptive pressure classes (FR-3).** MB floors scale to installed RAM
+  (1.5% / 4% / 8%), so the same guardian is aggressive on 4 GB and 32 GB.
+- **Ballooning program detection (FR-5).** A program that grows by at least
+  max(200 MB, 3% of RAM) in 60 seconds is named, trimmed and journaled before
+  it causes a freeze.
+
+### Recover without a restart
+
+- **Rescue ladder L1–L3 (FR-11).** Critical pressure, an emergency lasting a
+  minute, or a detected stall escalates from hard release to processor relief
+  to shell rescue and a notice naming the biggest consumers. The level decays
+  after 10 quiet minutes.
+- **Desktop self-heal (FR-10).** A shell that stops responding for 20 seconds
+  is restarted; a missing shell is started. A notice explains what happened.
+- **One-shot rescue (FR-12).** `guardian.ps1 -Rescue`, `rescue.vbs` and a
+  Start Menu shortcut release memory, calm hogs, boost the foreground, restore
+  every priority, and report the result. Works with the guardian running.
+- **Watchdog (FR-14).** The guardian writes a heartbeat; `watchdog.ps1` runs
+  every 10 minutes and restarts it when the heartbeat is more than 3 minutes
+  stale, at most once per 10 minutes. The guardian task also has
+  restart-on-failure.
+- **Recovery journal (FR-13).** Every stall, forecast event, rescue and growth
+  catch is appended as one JSON line to `recovery.log`, bounded at 200 KB.
+
+### Cost
+
+- One process enumeration per tick is still the rule; the ladder and growth
+  check reuse it. Tick cost over 250 ms is logged once an hour (PB-4).
+
 ## 1.1.0 — high-aggression mode
 
 The release that makes PotatoGuard act in seconds and stops the guard itself

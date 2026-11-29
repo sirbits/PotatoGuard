@@ -1,8 +1,8 @@
 # PotatoGuard
 
-**A bodyguard for slow Windows PCs. Version 1.1.0 — high-aggression mode.**
+**A self-healing bodyguard for slow Windows PCs. Version 2.0.0.**
 
-It acts *before* the PC runs out of memory or processor time, so the program in front of you stays smooth. Pure PowerShell, nothing to compile, no background service of its own.
+It predicts memory and processor pressure before the PC stalls, and it rescues a PC that has already stalled, so you never have to restart it. Pure PowerShell, nothing to compile, no background service of its own.
 
 Works on Windows 10 and 11 (Home or Pro) with the PowerShell that ships with Windows.
 
@@ -19,6 +19,12 @@ Works on Windows 10 and 11 (Home or Pro) with the PowerShell that ships with Win
 - **Throttles a background program** that keeps a core busy for four minutes.
 - **Rescues a frozen window** with priority, normal scheduling and memory within 8 seconds, and tells you if it has not recovered after 30 seconds.
 - **Detects a system stall** by noticing the guardian woke up late, then trims immediately.
+- **Predicts the freeze:** a least-squares trend of free memory and commit projects when the PC would run out and starts relief 75 seconds before that point.
+- **Catches a ballooning program** that grows by 200 MB or 3% of RAM in a minute, before it eats the PC.
+- **Heals the desktop:** if `explorer.exe` stops responding for 20 seconds, the shell is restarted, so a frozen taskbar does not mean a reboot.
+- **Escalates a rescue ladder** on critical pressure, persistent emergency and stalls: hard release, background calm, shell rescue, and a notice naming the biggest consumers.
+- **Watches itself:** it writes a heartbeat, and a separate watchdog task restarts it within minutes if it ever hangs or dies.
+- **Keeps a recovery journal** in `%ProgramData%\PCGuardian\recovery.log` (JSON lines), so every stall and rescue can be traced.
 - Keeps start-up entries you blocked from adding themselves back, and tells you when a new one appears.
 - Does a thorough memory release after eight idle minutes.
 - Switches Bluetooth off after 30 minutes with nothing connected.
@@ -52,6 +58,25 @@ powershell -ExecutionPolicy Bypass -File install.ps1
 | `-NoUpdatePause` | leave Windows Update alone |
 | `-NoAdminPart` | only the live guardian, no service changes |
 
+## Rescue a PC that is lagging right now
+
+Everything is automatic, but you can ask for immediate relief at any time:
+
+- **Start Menu → PotatoGuard Rescue** (the installer adds it), or
+- double-click `rescue.vbs` in the install folder, or
+- run:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File "$env:ProgramData\PCGuardian\guardian.ps1" -Rescue
+```
+
+It releases background memory, calms processor hogs for a few seconds, boosts the program you are using, restarts the desktop if it is frozen, puts every priority back, and tells you what it did. It never restarts the PC.
+
+## Spec and changelog
+
+- [SPEC.md](SPEC.md) — the requirements, safety rules, performance budget and traceability this code is built against.
+- [CHANGELOG.md](CHANGELOG.md).
+
 ## See what it changed
 
 ```powershell
@@ -64,7 +89,7 @@ Each service, task and setting is shown with its state now and what it was befor
 
 - **Keep a service running:** put its name on its own line in `%ProgramFiles%\PCGuardian\keep-services.txt`, then set it back to Manual or Automatic in Services.
 - **Block a start-up program:** put its name (wildcards allowed) on its own line in `%ProgramData%\PCGuardian\blocked-autostart.txt`.
-- **Logs:** `%ProgramData%\PCGuardian\guardian.log` and `%ProgramFiles%\PCGuardian\admin.log`.
+- **Logs:** `%ProgramData%\PCGuardian\guardian.log`, `%ProgramData%\PCGuardian\recovery.log` and `%ProgramFiles%\PCGuardian\admin.log`.
 
 ## Uninstall
 
@@ -73,10 +98,6 @@ powershell -ExecutionPolicy Bypass -File uninstall.ps1
 ```
 
 Every service, task and setting goes back to what it was before, from the record PotatoGuard kept when it first ran.
-
-## Changelog
-
-See [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 
