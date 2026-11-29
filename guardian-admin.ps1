@@ -1,0 +1,225 @@
+# PC Guardian, administrator part.
+# Runs as SYSTEM from the scheduled task "PC Guardian Admin" (at start-up and every 3 hours).
+# Lives in Program Files so only an administrator can change it.
+#
+#   guardian-admin.ps1          apply: switch off the listed services and tasks, keep Windows Update paused
+#   guardian-admin.ps1 -List    show what is managed and its state now (changes nothing, no admin needed)
+#   guardian-admin.ps1 -Undo    put everything back as it was and remove the scheduled task
+#
+# Never listed here, on purpose: networking (Dhcp, Dnscache, WlanSvc, Wcmsvc, NlaSvc, netprofm,
+# iphlpsvc, BFE, mpssvc, DusmSvc), hotspot and Wi-Fi Direct (SharedAccess, icssvc, WFDSConMgrSvc),
+# drivers (WinDivert, Wintun), Defender (WinDefend, WdNisSvc, Sense, SecurityHealthService, wscsvc),
+# audio (Audiosrv, AudioEndpointBuilder), certificates (CryptSvc, KeyIso, CertPropSvc),
+# and the update services themselves (wuauserv, UsoSvc, WaaSMedicSvc, DoSvc, BITS):
+# updates are paused, not broken, so Defender definitions and the Store keep working.
+param([switch]$List, [switch]$Undo)
+
+$ErrorActionPreference = 'SilentlyContinue'
+$pf        = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
+$dir       = Join-Path $pf 'PCGuardian'
+$stateFile = Join-Path $dir 'admin-state.json'
+$log       = Join-Path $dir 'admin.log'
+$taskName  = 'PC Guardian Admin'
+$ABSENT    = '<absent>'
+
+# ---- services: stopped and set to Disabled ------------------------------
+$services = @(
+    'SysMain',                 # preloads programs into memory; costs disk and memory here
+    'WSearch',                 # file indexer; heavy on a slow processor
+    'PcaSvc',                  # Program Compatibility Assistant
+    'TrkWks',                  # Distributed Link Tracking
+    'InventorySvc',            # Inventory and Compatibility Appraisal
+    'DiagTrack',               # telemetry
+    'dmwappushservice',        # telemetry push routing
+    'diagnosticshub.standardcollector.service',
+    'WerSvc', 'wercplsupport', # error reporting
+    'MapsBroker',              # offline maps
+    'RetailDemo',
+    'XblAuthManager', 'XblGameSave', 'XboxNetApiSvc', 'XboxGipSvc',
+    'WMPNetworkSvc',           # Media Player network sharing
+    'wisvc',                   # Windows Insider
+    'WalletService',
+    'SEMgrSvc',                # payments and NFC
+    'AJRouter',                # AllJoyn
+    'WpcMonSvc',               # parental controls
+    'PhoneSvc',
+    'MixedRealityOpenXRSvc', 'SharedRealitySvc', 'perceptionsimulation'
+)
+
+# Services you want left alone on this PC: one name per line in keep-services.txt beside this script.
+$keepFile = Join-Path $dir 'keep-services.txt'
+if (Test-Path $keepFile) {
+    $keep = @(Get-Content $keepFile | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    $services = @($services | Where-Object { $keep -notcontains $_ })
+}
+
+# ---- scheduled tasks: disabled (telemetry jobs that eat the processor) ---
+$tasks = @(
+    '\Microsoft\Windows\Application Experience\Microsoft Compatibility Appraiser',
+    '\Microsoft\Windows\Customer Experience Improvement Program\Consolidator',
+    '\Microsoft\Windows\Customer Experience Improvement Program\UsbCeip',
+    '\Microsoft\Windows\DiskDiagnostic\Microsoft-Windows-DiskDiagnosticDataCollector'
+)
+
+# ---- processes: ended whenever seen -------------------------------------
+$procs = 'CompatTelRunner', 'DeviceCensus', 'Widgets', 'WidgetService', 'GameBarPresenceWriter'
+
+# ---- registry values held in place --------------------------------------
+$FAR = '2051-12-31T00:00:00Z'
+$ux  = 'HKLM:\SOFTWARE\Microsoft\WindowsUpdate\UX\Settings'
+$reg = @(
+    @{ Path = $ux; Name = 'PauseUpdatesExpiryTime';      Value = $FAR; Type = 'String' },
+    @{ Path = $ux; Name = 'PauseFeatureUpdatesEndTime';  Value = $FAR; Type = 'String' },
+    @{ Path = $ux; Name = 'PauseQualityUpdatesEndTime';  Value = $FAR; Type = 'String' },
+    @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\WindowsUpdate\AU'; Name = 'NoAutoUpdate'; Value = 1; Type = 'DWord' },
+    @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Dsh'; Name = 'AllowNewsAndInterests'; Value = 0; Type = 'DWord' },      # Widgets off
+    @{ Path = 'HKLM:\SOFTWARE\Policies\Microsoft\Windows\DataCollection'; Name = 'AllowTelemetry'; Value = 0; Type = 'DWord' }
+)
+# pause start times: only filled in when missing
+$pauseStarts = 'PauseUpdatesStartTime', 'PauseFeatureUpdatesStartTime', 'PauseQualityUpdatesStartTime'
+# A file named no-update-pause beside this script (install.ps1 -NoUpdatePause) leaves Windows Update alone.
+if (Test-Path (Join-Path $dir 'no-update-pause')) {
+    $reg = @($reg | Where-Object { $_.Name -notlike 'Pause*' -and $_.Name -ne 'NoAutoUpdate' })
+    $pauseStarts = @()
+}
+
+function Write-Log($text) {
+    if ((Test-Path $log) -and (Get-Item $log).Length -gt 200KB) {
+        Set-Content -Path $log -Value (Get-Content $log -Tail 300) -Encoding utf8
+    }
+    Add-Content -Path $log -Value ("{0}  {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $text) -Encoding utf8
+}
+
+function Load-State {
+    $s = @{ services = @{}; tasks = @{}; reg = @{} }
+    if (Test-Path $stateFile) {
+        $j = Get-Content $stateFile -Raw | ConvertFrom-Json
+        foreach ($k in 'services', 'tasks', 'reg') {
+            if ($j.$k) { foreach ($p in $j.$k.PSObject.Properties) { $s[$k][$p.Name] = $p.Value } }
+        }
+    }
+    return $s
+}
+function Save-State($s) { $s | ConvertTo-Json -Depth 4 | Set-Content -Path $stateFile -Encoding utf8 }
+
+function Svc-Key($n) { "HKLM:\SYSTEM\CurrentControlSet\Services\$n" }
+function Start-Name($v) { switch ([int]$v) { 2 { 'Automatic' } 3 { 'Manual' } 4 { 'Disabled' } default { "$v" } } }
+function Reg-Get($e) { $v = (Get-ItemProperty -Path $e.Path -Name $e.Name).($e.Name); if ($null -eq $v) { $ABSENT } else { $v } }
+function Split-Task($full) { $i = $full.LastIndexOf('\'); @($full.Substring(0, $i + 1), $full.Substring($i + 1)) }
+function Is-Admin { ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator) }
+
+$state = Load-State
+
+# ======================= -List ===========================================
+if ($List) {
+    'SERVICES (now / before the Guardian)'
+    foreach ($n in $services) {
+        $k = Svc-Key $n
+        if (-not (Test-Path $k)) { continue }
+        $svc = Get-Service $n
+        $was = if ($state.services.ContainsKey($n)) { Start-Name $state.services[$n] } else { 'not touched yet' }
+        '  {0,-42} {1,-8} {2,-10} was {3}' -f $n, $svc.Status, (Start-Name (Get-ItemProperty $k).Start), $was
+    }
+    'SCHEDULED TASKS'
+    foreach ($t in $tasks) {
+        $p = Split-Task $t
+        $st = (Get-ScheduledTask -TaskPath $p[0] -TaskName $p[1] -ErrorAction SilentlyContinue).State
+        if ($st) { '  {0,-48} {1,-9} was {2}' -f $p[1], $st, $state.tasks[$t] }
+    }
+    'SETTINGS'
+    foreach ($e in $reg) { '  {0,-28} {1,-22} was {2}' -f $e.Name, (Reg-Get $e), $state.reg["$($e.Path)|$($e.Name)"] }
+    'TASK'
+    $gt = Get-ScheduledTask -TaskName $taskName -ErrorAction SilentlyContinue
+    if ($gt) { "  $taskName : $($gt.State), last run $((Get-ScheduledTaskInfo -TaskName $taskName).LastRunTime)" } else {
+        # a SYSTEM task is hidden from a non-admin look: "access denied" means it is there
+        $hr = 0
+        try { $sch = New-Object -ComObject Schedule.Service; $sch.Connect(); [void]$sch.GetFolder('\').GetTask($taskName) } catch { $hr = $_.Exception.HResult }
+        if ($hr -eq -2147024891) { "  $taskName : installed (run as admin to see its last run)" } else { "  $taskName : not installed" }
+    }
+    'LAST ACTIONS'
+    if (Test-Path $log) { Get-Content $log -Tail 8 | ForEach-Object { "  $_" } }
+    exit 0
+}
+
+if (-not (Is-Admin)) { 'This needs an administrator PowerShell.'; exit 1 }
+
+# ======================= -Undo ===========================================
+if ($Undo) {
+    Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
+    foreach ($n in @($state.services.Keys)) {
+        $v = [int]$state.services[$n]
+        if ($v -ge 2 -and $v -le 4) { Set-Service -Name $n -StartupType (Start-Name $v) }
+    }
+    foreach ($t in @($state.tasks.Keys)) {
+        if ($state.tasks[$t] -ne 'Disabled') { $p = Split-Task $t; [void](Enable-ScheduledTask -TaskPath $p[0] -TaskName $p[1]) }
+    }
+    foreach ($e in $reg) {
+        $id = "$($e.Path)|$($e.Name)"
+        if (-not $state.reg.ContainsKey($id)) { continue }
+        $old = $state.reg[$id]
+        if ($old -eq $ABSENT) { Remove-ItemProperty -Path $e.Path -Name $e.Name }
+        else { Set-ItemProperty -Path $e.Path -Name $e.Name -Value $old -Type $e.Type }
+    }
+    foreach ($n in $pauseStarts) {
+        $id = "$ux|$n"
+        if ($state.reg.ContainsKey($id) -and $state.reg[$id] -eq $ABSENT) { Remove-ItemProperty -Path $ux -Name $n }
+    }
+    Remove-Item $stateFile -Force
+    Write-Log 'undo: services, tasks and settings put back; scheduled task removed'
+    'Undone. Services start again at the next restart (or start them by hand).'
+    exit 0
+}
+
+# ======================= apply ===========================================
+$changed = @(); $dirty = $false
+
+foreach ($n in $services) {
+    $k = Svc-Key $n
+    if (-not (Test-Path $k)) { continue }
+    $start = (Get-ItemProperty $k).Start
+    if (-not $state.services.ContainsKey($n)) { $state.services[$n] = $start; $dirty = $true }
+    if ($start -ne 4) { Set-Service -Name $n -StartupType Disabled; $changed += "$n disabled" }
+    if ((Get-Service $n).Status -ne 'Stopped') { Stop-Service -Name $n -Force; $changed += "$n stopped" }
+}
+
+foreach ($t in $tasks) {
+    $p = Split-Task $t
+    $task = Get-ScheduledTask -TaskPath $p[0] -TaskName $p[1] -ErrorAction SilentlyContinue
+    if (-not $task) { continue }
+    if (-not $state.tasks.ContainsKey($t)) { $state.tasks[$t] = "$($task.State)"; $dirty = $true }
+    if ($task.State -ne 'Disabled') { [void](Disable-ScheduledTask -TaskPath $p[0] -TaskName $p[1]); $changed += "task $($p[1]) disabled" }
+}
+
+foreach ($e in $reg) {
+    $id = "$($e.Path)|$($e.Name)"
+    $cur = Reg-Get $e
+    if (-not $state.reg.ContainsKey($id)) { $state.reg[$id] = $cur; $dirty = $true }
+    if ("$cur" -ne "$($e.Value)") {
+        if (-not (Test-Path $e.Path)) { [void](New-Item -Path $e.Path -Force) }
+        Set-ItemProperty -Path $e.Path -Name $e.Name -Value $e.Value -Type $e.Type
+        $changed += "$($e.Name) set (was $cur)"
+    }
+}
+foreach ($n in $pauseStarts) {
+    $id = "$ux|$n"
+    $cur = (Get-ItemProperty -Path $ux -Name $n).$n
+    if (-not $state.reg.ContainsKey($id)) { $state.reg[$id] = $(if ($null -eq $cur) { $ABSENT } else { $cur }); $dirty = $true }
+    if (-not $cur) { Set-ItemProperty -Path $ux -Name $n -Value ((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')) -Type String; $changed += "$n set" }
+}
+
+$ended = @()
+foreach ($p in (Get-Process -Name $procs)) { $ended += $p.Name; Stop-Process -Id $p.Id -Force }
+if ($ended) { $changed += 'ended: ' + (($ended | Select-Object -Unique) -join ', ') }
+
+# Defender definitions once a day, so pausing updates never leaves the antivirus stale
+$stamp = Join-Path $dir 'last-defender-update.txt'
+$mp = Join-Path $pf 'Windows Defender\MpCmdRun.exe'
+if ((Test-Path $mp) -and (-not (Test-Path $stamp) -or ((Get-Date) - (Get-Item $stamp).LastWriteTime).TotalHours -ge 24)) {
+    & $mp -SignatureUpdate | Out-Null
+    Set-Content -Path $stamp -Value "exit $LASTEXITCODE" -Encoding utf8
+    $changed += "Defender definitions refreshed (exit $LASTEXITCODE)"
+}
+
+if ($dirty) { Save-State $state }
+if ($changed) { Write-Log ($changed -join '; ') }
+exit 0
