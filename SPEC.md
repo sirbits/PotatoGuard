@@ -1,6 +1,6 @@
 # PotatoGuard — Specification
 
-**Version:** 2.0.1
+**Version:** 2.0.2
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -92,8 +92,12 @@ records the program, growth in MB and the action.
 
 ### FR-6 — Processor relief
 At sustained ≥88% CPU, background consumers are stepped to BelowNormal and put
-in Windows efficiency mode (EcoQoS). Both are restored when the load passes.
-**Acceptance:** foreground never lowered; all changes recorded for restore.
+in Windows efficiency mode (EcoQoS). A consumer that is still saturating on a
+later pass is dropped to Idle priority, kept in efficiency mode, and given the
+lowest disk priority (`ProcessIoPriority`). All of it is restored when the load
+passes or the program exits.
+**Acceptance:** foreground never lowered; background mode only after a repeat
+offence; every change recorded and reversible.
 
 ### FR-7 — Foreground protection
 The foreground program is raised above the others when CPU is busy and is
@@ -166,8 +170,11 @@ minutes.
 **Acceptance:** one notice per 30 minutes while low.
 
 ### FR-18 — Bluetooth idle-off
-Bluetooth is switched off after 30 minutes with no connected device.
-**Acceptance:** no action when a device is connected or a radio is absent.
+Bluetooth is switched off after 30 minutes with no connected device. The
+query runs only after a minute of idleness and when the PC is not under
+pressure, because the WinRT radio call can block for seconds.
+**Acceptance:** no action when a device is connected, a radio is absent, the
+user is active, or memory/CPU pressure is high.
 
 ### FR-19 — Adaptive pacing
 Tick interval: 1 s emergency, 2 s critical/forecast, 5 s tight, 10 s normal,
@@ -262,4 +269,4 @@ update services are never in the list.
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **2.0.1**.
+a changelog entry. Current: **2.0.2**.

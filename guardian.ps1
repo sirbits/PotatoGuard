@@ -1,4 +1,4 @@
-# PotatoGuard 2.0.1 - self-healing, high-aggression mode.
+# PotatoGuard 2.0.2 - self-healing, high-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -55,7 +55,7 @@
 
 param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then exit
 
-$VERSION = '2.0.1'
+$VERSION = '2.0.2'
 $ErrorActionPreference = 'SilentlyContinue'
 $dir = Join-Path $env:ProgramData 'PCGuardian'
 $log = Join-Path $dir 'guardian.log'
@@ -121,6 +121,14 @@ public static class PCG {
     }
     [DllImport("kernel32.dll", SetLastError = true)]
     static extern bool SetProcessInformation(IntPtr h, int cls, ref PTS s, int size);
+    [DllImport("ntdll.dll")]
+    static extern int NtSetInformationProcess(IntPtr h, int cls, ref int value, int len);
+    // Disk priority. PROCESS_MODE_BACKGROUND_BEGIN answers ERROR_INVALID_PARAMETER
+    // on Windows 11 (measured), so the I/O priority is set directly instead.
+    // ProcessIoPriority = 33; 0 = very low, 2 = normal.
+    public static bool IoPriority(IntPtr h, int level) {
+        try { int v = level; return NtSetInformationProcess(h, 33, ref v, 4) == 0; } catch { return false; }
+    }
 
     static ulong lastIdle, lastTotal;
     public static void Mem(out long availMB, out long totalMB, out int commitPct) {
@@ -207,6 +215,7 @@ $skipUntil   = @{}    # program name -> time until which trimming it is pointles
 $lastTrimmed = @{}    # pid -> @{ ws = working set after trim; at = when }
 $lowered     = @{}    # pid -> priority it had before the guardian lowered it
 $ecoSet      = @{}    # pid -> $true when the guardian put it in efficiency mode
+$bgMode      = @{}    # pid -> $true when it also got Windows background mode
 $cpuHist     = @{}    # pid -> @{ sec = processor seconds; at = when } at the previous look
 $script:frontBoost = @{}   # pid -> priority before the foreground boost
 $script:lastFront  = 0
@@ -398,7 +407,7 @@ function Calm-Background($procs) {
         if ($p.Id -eq $PID -or $p.Id -eq $front) { continue }
         if ($frontName -and $p.Name -eq $frontName) { continue }
         if ($never -contains $p.Name) { continue }
-        if ($lowered.ContainsKey($p.Id)) { continue }
+        if ($bgMode.ContainsKey($p.Id)) { continue }
         [void]$cand.Add($p)
     }
     $cand = @($cand | Sort-Object WorkingSet64 -Descending | Select-Object -First 40)
@@ -409,6 +418,21 @@ function Calm-Background($procs) {
         $cpuHist[$p.Id] = @{ sec = $cur; at = $now }
         if ($null -eq $prev) { continue }
         if (($cur - $prev.sec) -lt $CPU_STEP) { continue }        # not a real consumer since the last look
+        if ($lowered.ContainsKey($p.Id)) {
+            # Already stepped down and still saturating: drop it to the lowest
+            # CPU and disk priority and keep it in efficiency mode.
+            $escalated = $false
+            try {
+                if ($p.PriorityClass -ne 'Idle') { $p.PriorityClass = 'Idle'; $escalated = $true }
+                if ([PCG]::Eco($p.Handle, $true)) { $ecoSet[$p.Id] = $true }
+                if ([PCG]::IoPriority($p.Handle, 0)) { $escalated = $true }
+            } catch {}
+            if ($escalated) {
+                $bgMode[$p.Id] = $true; $names += $p.Name
+                Write-Log "$($p.Name) kept saturating the processor in the background: lowest CPU and disk priority"
+            }
+            continue
+        }
         try {
             $done = $false
             if ($p.PriorityClass -eq 'Normal') {
@@ -425,6 +449,13 @@ function Calm-Background($procs) {
 
 function Restore-Priorities($procs) {
     $n = 0
+    # Restore disk priority first, so the recorded priority is the last word.
+    foreach ($id in @($bgMode.Keys)) {
+        $p = $null
+        if ($procs.ContainsKey($id)) { $p = $procs[$id] } else { try { $p = Get-Process -Id $id -ErrorAction Stop } catch {} }
+        if ($p) { try { [void][PCG]::IoPriority($p.Handle, 2) } catch {} }
+        $bgMode.Remove($id)
+    }
     foreach ($id in @($lowered.Keys)) {
         $p = $null
         if ($procs.ContainsKey($id)) { $p = $procs[$id] } else { try { $p = Get-Process -Id $id -ErrorAction Stop } catch {} }
@@ -513,8 +544,9 @@ function Bluetooth-Off {
 
 $BT_IDLE_MINUTES = 30
 $btIdleSince = $null
-$lastBt = [datetime]::MinValue
-$lastHelpers = [datetime]::MinValue
+# Stagger the expensive periodic checks from startup instead of all at once.
+$lastBt = Get-Date
+$lastHelpers = Get-Date
 
 # ---- frozen windows -------------------------------------------------------
 $hungSince = @{}     # pid -> when it was first seen not responding
@@ -708,6 +740,7 @@ function Check-Runaways($procs) {
     foreach ($id in @($cpuHist.Keys)) { if (-not $procs.ContainsKey($id)) { $cpuHist.Remove($id) } }
     foreach ($id in @($lastTrimmed.Keys)) { if (-not $procs.ContainsKey($id)) { $lastTrimmed.Remove($id) } }
     foreach ($id in @($ecoSet.Keys)) { if (-not $procs.ContainsKey($id)) { $ecoSet.Remove($id) } }
+    foreach ($id in @($bgMode.Keys)) { if (-not $procs.ContainsKey($id)) { $bgMode.Remove($id) } }
 }
 
 # ---- programs that start with Windows -------------------------------------
@@ -825,10 +858,12 @@ function Roll-Day($now) {
     $stats.trims = 0; $stats.freedMB = 0; $stats.calms = 0; $stats.day = $now.Date
 }
 
-$lastRun = [datetime]::MinValue
-$lastAuto = [datetime]::MinValue
+# Deferred from startup: the runaway sweep and the growth baseline both need
+# a minute of samples, and firing them on the first tick made logon heavier.
+$lastRun = Get-Date
+$lastAuto = Get-Date
 $lastHung = [datetime]::MinValue
-$lastHouse = [datetime]::MinValue
+$lastHouse = Get-Date      # do not GC/trim ourselves on the first tick
 $lastBeat = [datetime]::MinValue
 $lastShell = [datetime]::MinValue
 $lastSlow = [datetime]::MinValue
@@ -841,7 +876,7 @@ Write-Log "started $VERSION (self-healing, aggressive)"
 [void][PCG]::Cpu()
 $lastTrim = [datetime]::MinValue
 $lastWarn = [datetime]::MinValue
-$lastDisk = [datetime]::MinValue
+$lastDisk = Get-Date
 $lastStall = [datetime]::MinValue
 $hist = New-Object System.Collections.Generic.List[object]   # recent (time, free MB)
 $busyRuns = 0; $calmRuns = 0
@@ -1017,8 +1052,9 @@ while ($true) {
         if ($c) { Write-Log ("closed helpers of programs not in use: " + ($c -join ', ')) }
     }
 
-    # ---- Bluetooth (checked every 5 minutes)
-    if (($now - $lastBt).TotalMinutes -ge 5) {
+    # ---- Bluetooth (every 5 minutes, only while you are away: the WinRT radio
+    # query can wait on the driver for seconds, which must never hit a busy tick)
+    if (($now - $lastBt).TotalMinutes -ge 5 -and $idle -ge 60 -and -not ($tight -or $critical -or $emergency)) {
         $lastBt = $now
         $bs = Bluetooth-State
         if ($bs -eq 'idle') {

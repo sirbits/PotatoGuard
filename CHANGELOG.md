@@ -1,5 +1,32 @@
 # Changelog
 
+## 2.0.2 — a repeat offender is starved, not just stepped down
+
+100% processor use is not itself a freeze: a legitimate build or game may use
+it all. What makes a PC unusable is the foreground losing the CPU to background
+work, so this release makes that harder to happen.
+
+- **Escalation for repeat offenders (FR-6).** A background program that was
+  already stepped to BelowNormal + efficiency mode and is *still* saturating
+  on a later pass is dropped to the lowest CPU priority, kept in efficiency
+  mode, and given the lowest disk priority (`ProcessIoPriority`). One program
+  can no longer hold the processor while you work.
+- **Rejected API, measured.** `PROCESS_MODE_BACKGROUND_BEGIN` answers
+  ERROR_INVALID_PARAMETER (87) on Windows 11 22H2, so the escalation uses the
+  documented Idle priority + efficiency mode + I/O priority instead.
+- **Fully reversible.** Disk priority returns to normal and the original CPU
+  priority is restored when the load passes or the program exits; a reboot
+  clears anything left behind.
+- **Quieter startup (PB-4).** The runaway sweep, growth baseline, autostart
+  audit, helper sweep, disk check and Bluetooth query are staggered from
+  logon instead of all firing on the first tick.
+- **Bluetooth only while idle (FR-18).** The WinRT radio query can wait on the
+  driver for seconds, so it now runs only when you have been away for a minute
+  and the PC is not under pressure.
+- **Honest limit:** idle-time usage is still allowed to reach 100%, which is
+  normal and desirable for a real workload. The guarantee is that background
+  work cannot starve the program in front of you.
+
 ## 2.0.1 — the guardian can no longer stall the PC
 
 Found during installation on a live system, where one guardian tick took

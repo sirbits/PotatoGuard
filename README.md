@@ -1,6 +1,6 @@
 # PotatoGuard
 
-**A self-healing bodyguard for slow Windows PCs. Version 2.0.1.**
+**A self-healing bodyguard for slow Windows PCs. Version 2.0.2.**
 
 It predicts memory and processor pressure before the PC stalls, and it rescues a PC that has already stalled, so you never have to restart it. Pure PowerShell, nothing to compile, no background service of its own.
 
@@ -14,7 +14,7 @@ Works on Windows 10 and 11 (Home or Pro) with the PowerShell that ships with Win
 - **One scan per tick.** Every check shares a single process list, and the guardian runs itself at BelowNormal priority with a small working set, so the guard never becomes the lag.
 - **Releases memory** held by background programs before it runs out, biggest first, never touching the program you are using or any part of it.
 - **Learns which programs take their memory straight back** and leaves them alone for 10 minutes, with a 20-second cooldown per program so trimming itself never causes hard-fault stutter.
-- **Lowers the priority of background processor hogs** and puts them in Windows efficiency mode (EcoQoS, low-power cores). Both are undone when the load passes.
+- **Lowers the priority of background processor hogs** and puts them in Windows efficiency mode (EcoQoS, low-power cores). A program that *keeps* saturating after that is dropped to the lowest CPU and disk priority and kept in efficiency mode. All of it is undone when the load passes.
 - **Raises the program in front** above the others and keeps it out of efficiency mode.
 - **Throttles a background program** that keeps a core busy for four minutes.
 - **Rescues a frozen window** with priority, normal scheduling and memory within 8 seconds, and tells you if it has not recovered after 30 seconds.
