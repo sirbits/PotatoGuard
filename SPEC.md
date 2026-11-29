@@ -1,6 +1,6 @@
 # PotatoGuard — Specification
 
-**Version:** 2.0.2
+**Version:** 2.0.3
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -201,6 +201,14 @@ pause (opt-out with `-NoUpdatePause`).
 **Acceptance:** networking, Wi-Fi, hotspot, Defender, audio, certificate and
 update services are never in the list.
 
+### FR-23 — Tray presence
+A permanent notification icon is created at logon and kept for the life of the
+guardian. Its tooltip shows free memory and commit. Its context menu offers
+*Rescue now*, *Open log*, *Open recovery journal* and the version. The menu and
+balloons stay responsive without a second process or a busy loop.
+**Acceptance:** the icon exists immediately after start and after a rescue;
+*Rescue now* runs one rescue pass inline; no extra process is launched.
+
 ## 6. Safety requirements
 
 - **SR-1** Never terminate a user application. Shell restart only per FR-10.
@@ -265,8 +273,9 @@ update services are never in the list.
 | FR-20 | `Get-ProcessList` reuse, self priority/trim |
 | FR-21 | `guardian-admin.ps1` state file, `-List`, `-Undo` |
 | FR-22 | `$services`, `$tasks`, `$reg` lists |
+| FR-23 | `Initialize-Tray`, `$script:rescueRequested`, `DoEvents` sleep |
 
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **2.0.2**.
+a changelog entry. Current: **2.0.3**.

@@ -1,4 +1,4 @@
-# PotatoGuard 2.0.2 - self-healing, high-aggression mode.
+# PotatoGuard 2.0.3 - self-healing, high-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -55,7 +55,7 @@
 
 param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then exit
 
-$VERSION = '2.0.2'
+$VERSION = '2.0.3'
 $ErrorActionPreference = 'SilentlyContinue'
 $dir = Join-Path $env:ProgramData 'PCGuardian'
 $log = Join-Path $dir 'guardian.log'
@@ -193,13 +193,37 @@ function Write-Journal($kind, $text) {
 }
 
 $script:tray = $null
+$script:rescueRequested = $false
+
+function Initialize-Tray {
+    # A permanent tray presence (FR-23). The 1.x guardian only created an icon
+    # when it showed a balloon, so it looked like it had vanished after any
+    # restart. This one stays, shows free memory, and offers Rescue on click.
+    try {
+        if ($script:tray) { return }
+        $script:tray = New-Object System.Windows.Forms.NotifyIcon
+        try { $script:tray.Icon = [System.Drawing.SystemIcons]::Shield }
+        catch { $script:tray.Icon = [System.Drawing.SystemIcons]::Information }
+        $script:tray.Text = "PotatoGuard $VERSION"
+        $menu = New-Object System.Windows.Forms.ContextMenuStrip
+        $miRescue = $menu.Items.Add('Rescue now (release memory and CPU)')
+        $miRescue.Add_Click({ $script:rescueRequested = $true })
+        $miLog = $menu.Items.Add('Open log')
+        $miLog.Add_Click({ Start-Process notepad.exe -ArgumentList $log })
+        $miJournal = $menu.Items.Add('Open recovery journal')
+        $miJournal.Add_Click({ Start-Process notepad.exe -ArgumentList $journal })
+        [void]$menu.Items.Add('-')     # separator
+        $miAbout = $menu.Items.Add("PotatoGuard $VERSION - guarding")
+        $miAbout.Enabled = $false
+        $script:tray.ContextMenuStrip = $menu
+        $script:tray.Visible = $true
+    } catch {}
+}
+
 function Show-Notice($title, $text) {
     try {
-        if (-not $script:tray) {
-            $script:tray = New-Object System.Windows.Forms.NotifyIcon
-            $script:tray.Icon = [System.Drawing.SystemIcons]::Information
-            $script:tray.Text = 'PotatoGuard'
-        }
+        Initialize-Tray
+        if (-not $script:tray) { return }
         $script:tray.Visible = $true
         $script:tray.ShowBalloonTip(12000, $title, $text, [System.Windows.Forms.ToolTipIcon]::Warning)
     } catch {}
@@ -848,7 +872,11 @@ function Invoke-Rescue {
 }
 
 # -Rescue: run one rescue pass and exit (used by rescue.vbs).
-if ($Rescue) { [void](Invoke-Rescue); exit 0 }
+if ($Rescue) {
+    [void](Invoke-Rescue)
+    Start-Sleep -Seconds 3      # leave the balloon on screen before exiting
+    exit 0
+}
 
 # ---- daily summary --------------------------------------------------------
 $stats = @{ trims = 0; freedMB = 0; calms = 0; day = (Get-Date).Date }
@@ -882,6 +910,7 @@ $hist = New-Object System.Collections.Generic.List[object]   # recent (time, fre
 $busyRuns = 0; $calmRuns = 0
 $sleep = 10
 $script:lastTick = $null
+Initialize-Tray
 
 while ($true) {
     $tickStart = Get-Date
@@ -889,6 +918,14 @@ while ($true) {
     [PCG]::Mem([ref]$avail, [ref]$total, [ref]$commit)
     $cpu = [PCG]::Cpu()
     $now = Get-Date
+
+    # Tray menu rescue: run it now, and do not mistake its own pause for a stall.
+    if ($script:rescueRequested) {
+        $script:rescueRequested = $false
+        [void](Invoke-Rescue)
+        $script:lastTick = Get-Date
+        $lastTrim = Get-Date
+    }
 
     # Phase timing, so a slow tick says where the time went (PB-4).
     $phaseScan = 0; $phaseHung = 0; $phaseShell = 0; $phaseCpu = 0; $phaseMem = 0
@@ -925,6 +962,7 @@ while ($true) {
     $critical = ($avail -lt $CRIT_FREE) -or ($commit -ge $CRIT_COMMIT)
     $tight = ($avail -lt $TIGHT_FREE) -or ($commit -ge $TIGHT_COMMIT)
     $heading = ($secondsLeft -lt 75) -and ($avail -lt 2800)      # on course to run out within 75 s
+    if ($script:tray) { try { $script:tray.Text = "PotatoGuard: $avail MB free, $commit% commit" } catch {} }
 
     # Did Windows stop scheduling us? That means the PC stalled under pressure.
     $stallNow = $false
@@ -1099,5 +1137,11 @@ while ($true) {
     elseif ($critical -or $heading -or $cpu -ge 90) { $sleep = 2 }
     elseif ($tight -or $cpu -ge 75) { $sleep = 5 }
     elseif ($idle -ge 300) { $sleep = 20 }
-    Start-Sleep -Seconds $sleep
+    # Sleep in small steps, pumping the tray's message queue so its menu and
+    # balloon tips stay responsive without a second process or a busy loop.
+    $wake = (Get-Date).AddSeconds($sleep)
+    while ((Get-Date) -lt $wake) {
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 200
+    }
 }

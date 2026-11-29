@@ -25,6 +25,7 @@ Works on Windows 10 and 11 (Home or Pro) with the PowerShell that ships with Win
 - **Escalates a rescue ladder** on critical pressure, persistent emergency and stalls: hard release, background calm, shell rescue, and a notice naming the biggest consumers.
 - **Watches itself:** it writes a heartbeat, and a separate watchdog task restarts it within minutes if it ever hangs or dies.
 - **Keeps a recovery journal** in `%ProgramData%\PCGuardian\recovery.log` (JSON lines), so every stall and rescue can be traced.
+- **Sits in the notification area** from logon, with free memory and commit in its tooltip; right-click for *Rescue now*, the log and the recovery journal.
 - **Stays out of the way:** hang detection asks the window directly (`IsHungAppWindow`) instead of blocking, and every trim pass is time-bounded, so the guardian can never freeze the PC it is guarding.
 - Keeps start-up entries you blocked from adding themselves back, and tells you when a new one appears.
 - Does a thorough memory release after eight idle minutes.

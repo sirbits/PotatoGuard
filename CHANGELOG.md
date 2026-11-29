@@ -1,5 +1,21 @@
 # Changelog
 
+## 2.0.3 — the tray icon stays
+
+The 1.x guardian created its notification icon inside `Show-Notice` and never
+hid it, so once a balloon had fired it stayed for the life of the process. On a
+busy PC that looked permanent; every guardian restart removed it.
+
+- **Permanent tray icon** with a live `free MB / commit %` tooltip, created at
+  logon and kept for the life of the guardian.
+- **Right-click menu:** *Rescue now (release memory and CPU)*, *Open log*,
+  *Open recovery journal*, and the running version.
+- **Responsive without a second process.** The guardian pumps its own message
+  queue in 200 ms steps while it sleeps, so the menu and balloons work; there
+  is no extra tray process and no busy loop.
+- A tray rescue runs inline and its own pause is not reported as a system
+  stall.
+
 ## 2.0.2 — a repeat offender is starved, not just stepped down
 
 100% processor use is not itself a freeze: a legitimate build or game may use
