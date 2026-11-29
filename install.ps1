@@ -20,6 +20,8 @@ Disable-ScheduledTask -TaskName 'PC Guardian' -ErrorAction SilentlyContinue | Ou
 Disable-ScheduledTask -TaskName 'PC Guardian Watchdog' -ErrorAction SilentlyContinue | Out-Null
 
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
+# The setup EXE reads these markers to drive its progress bar.
+'>> [1/5] Copying the guardian files'
 Copy-Item (Join-Path $here 'guardian.ps1') $dir -Force
 Copy-Item (Join-Path $here 'start.vbs') $dir -Force
 Copy-Item (Join-Path $here 'rescue.vbs') $dir -Force
@@ -32,6 +34,7 @@ Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
     Where-Object { $_.CommandLine -match 'PCGuardian\\guardian\.ps1' } |
     ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
 
+'>> [2/5] Registering the guardian at sign-in'
 $vbs      = Join-Path $dir 'start.vbs'
 $me       = [Security.Principal.WindowsIdentity]::GetCurrent().Name
 # //B = batch mode: a script error is logged, never shown as a dialog.
@@ -48,6 +51,7 @@ Start-ScheduledTask -TaskName $task
 "Live guardian installed and started. Log: $dir\guardian.log"
 
 # ---- watchdog: restarts the guardian if it ever hangs or dies (FR-14) ----
+'>> [3/5] Adding the watchdog'
 $wdAction   = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "//B `"$(Join-Path $dir 'watchdog.vbs')`""
 $wdTrigger  = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Minutes 10)
 $wdSettings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -ExecutionTimeLimit (New-TimeSpan -Minutes 5)
@@ -55,6 +59,7 @@ Register-ScheduledTask -TaskName 'PC Guardian Watchdog' -Action $wdAction -Trigg
     -Description 'PotatoGuard: restarts the guardian if its heartbeat goes stale.' | Out-Null
 
 # ---- Start Menu shortcut for a one-shot rescue (FR-12) -------------------
+'>> [4/5] Adding the Rescue shortcut'
 try {
     $menu = Join-Path $env:APPDATA 'Microsoft\Windows\Start Menu\Programs'
     $lnk  = Join-Path $menu 'PotatoGuard Rescue.lnk'
@@ -70,7 +75,8 @@ try {
 } catch { "Start Menu shortcut not created: $($_.Exception.Message)" }
 
 # ---- admin part (services, telemetry tasks, Windows Update pause) --------
-if ($NoAdminPart) { 'Admin part skipped.'; exit 0 }
+if ($NoAdminPart) { '>> [5/5] Service changes skipped'; 'Admin part skipped.'; exit 0 }
+'>> [5/5] Applying the service changes'
 $adminArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $here 'install-admin.ps1')`""
 if ($NoUpdatePause) { $adminArgs += ' -NoUpdatePause' }
 try {

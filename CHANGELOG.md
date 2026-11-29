@@ -81,6 +81,10 @@ services, and it does not disable the update services themselves.
 
 - Pure PowerShell 5.1, no compile step, no background service of its own, MIT
   licensed, Windows 10 and 11.
+- **`PotatoGuard-Setup.exe`** (about 400 KB) is the release download: a single
+  window with the potato mark, live progress read from the installer itself,
+  and `/S` for a silent install. Every script is embedded, so there is nothing
+  to unzip and no runtime to install.
 - The installer pauses both scheduled tasks while it replaces the scripts and
   runs them in `wscript //B` batch mode, so a task firing mid-install cannot
   pop a script error dialog.

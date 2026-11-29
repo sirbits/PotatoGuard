@@ -188,6 +188,14 @@ $bw.Flush()
 [System.IO.File]::WriteAllBytes($Out, $fs.ToArray())
 $bw.Dispose(); $fs.Dispose()
 
+# A 256 px PNG beside the .ico, so the setup window can draw the mark sharp
+# instead of upscaling a 32 px icon frame.
+$pngPath = Join-Path ([System.IO.Path]::GetDirectoryName($Out)) 'potatoguard.png'
+$bigMark = New-IconBitmap 256
+$bigMark.Save($pngPath, [System.Drawing.Imaging.ImageFormat]::Png)
+$bigMark.Dispose()
+"mark written: $pngPath"
+
 if ($Preview) {
     New-Item -ItemType Directory -Force -Path $Preview | Out-Null
     foreach ($f in $frames) {

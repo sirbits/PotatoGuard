@@ -49,7 +49,20 @@ It never touches networking, Wi-Fi, hotspot, Defender, audio or certificate serv
 
 ## Install
 
-Download the release zip, unpack it, and run in a normal PowerShell window inside the folder:
+Download **PotatoGuard-Setup.exe** from the release and run it. One small window
+(about 400 KB, its own icon, nothing to unzip) asks once, shows live progress,
+and finishes. Windows asks for administrator approval once, for the optional
+service changes.
+
+- **Silent install:** `PotatoGuard-Setup.exe /S`
+- **Check what it would install:** `PotatoGuard-Setup.exe /verify` unpacks the
+  payload to `%TEMP%\PotatoGuard-setup` and installs nothing.
+- The setup is unsigned, so SmartScreen may say *Windows protected your PC*:
+  choose **More info -> Run anyway**.
+
+Prefer to see the code first? Every script is in this repository, and the setup
+runs exactly these files. Unzip the release and run, in a normal PowerShell
+window inside the folder:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File install.ps1
