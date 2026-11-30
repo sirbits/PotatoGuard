@@ -197,6 +197,11 @@ static class Ui
     public static readonly Color AccentDown = ColorTranslator.FromHtml("#33753C");
     public static readonly Color Track = ColorTranslator.FromHtml("#4B3823");
     public static readonly Color Warn = ColorTranslator.FromHtml("#E8A33D");
+    // Secondary buttons (Back, Cancel, the close box): a filled brown box.
+    public static readonly Color Btn = ColorTranslator.FromHtml("#6A5234");
+    public static readonly Color BtnHot = ColorTranslator.FromHtml("#7D6242");
+    public static readonly Color BtnDown = ColorTranslator.FromHtml("#58432A");
+    public static readonly Color BtnLine = ColorTranslator.FromHtml("#8A6D4C");
 
     public static Font Font(float size, FontStyle style)
     {
@@ -263,7 +268,12 @@ class FlatButton : Control
         }
         else
         {
-            Ui.Draw(g, Text, Font, Hot ? Ui.Ink : Ui.Muted, r, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
+            using (GraphicsPath path = Ui.Round(new Rectangle(0, 0, Width - 1, Height - 1), 1))
+            {
+                using (SolidBrush br = new SolidBrush(Down ? Ui.BtnDown : (Hot ? Ui.BtnHot : Ui.Btn))) g.FillPath(br, path);
+                using (Pen pen = new Pen(Ui.BtnLine)) g.DrawPath(pen, path);
+            }
+            Ui.Draw(g, Text, Font, Ui.Ink, r, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
         }
         base.OnPaint(e);
     }
@@ -295,7 +305,7 @@ class SetupForm : Form
         "No security patches will arrive",
         "PotatoGuard does not touch updates" };
 
-    static Rectangle OptRect(int i) { return new Rectangle(Pad, 60 + i * 17, W - Pad * 2 - 100, 17); }
+    static Rectangle OptRect(int i) { return new Rectangle(Pad, Top0 + i * 20, W - Pad * 2, 20); }
     Process _proc;
     bool _cancelled;
     State _state = State.Ready;
@@ -303,7 +313,9 @@ class SetupForm : Form
     string _step = "Ready to install";
     int _code;
 
-    const int W = 420, H = 150, Pad = 20;
+    const int W = 420, H = 210, Pad = 20;
+    // Top0: first row under the heading. BtnW/BtnH/BtnY: the bottom button row.
+    const int Top0 = 78, BtnW = 86, BtnH = 28, BtnY = H - Pad - BtnH;
 
     public SetupForm(string dir, string extra)
     {
@@ -329,21 +341,21 @@ class SetupForm : Form
 
         // One button: Next, Install, then Cancel while it runs, then Close when done.
         _go = new FlatButton("Next", true);
-        _go.SetBounds(W - Pad - 86, H - Pad - 28, 86, 28);
+        _go.SetBounds(W - Pad - BtnW, BtnY, BtnW, BtnH);
         _go.Font = Ui.Font(9f, FontStyle.Bold);
         _go.Click += InstallClick;
         Controls.Add(_go);
 
         _back = new FlatButton("Back", false);
-        _back.SetBounds(W - Pad - 86, H - Pad - 28 - 30, 86, 24);
-        _back.Font = _smallFont;
+        _back.SetBounds(W - Pad - BtnW * 2 - 8, BtnY, BtnW, BtnH);
+        _back.Font = _go.Font;
         _back.Visible = false;
         _back.Click += delegate { if (_state == State.Ready) ShowPage(0); };
         Controls.Add(_back);
         _mode = mode;
 
         _x = new FlatButton("x", false);
-        _x.SetBounds(W - 28, 4, 20, 20);
+        _x.SetBounds(W - Pad - 22, Pad - 2, 22, 22);
         _x.Font = Ui.Font(8.5f, FontStyle.Regular);
         _x.Click += delegate { if (_state != State.Running) Close(); };
         Controls.Add(_x);
@@ -353,8 +365,8 @@ class SetupForm : Form
         _tick.Tick += delegate
         {
             float delta = _target - _shown;
-            if (Math.Abs(delta) > 0.4f) { _shown += delta * 0.2f; Invalidate(new Rectangle(Pad, 60, W - Pad * 2, 32)); }
-            else if (_shown != _target) { _shown = _target; Invalidate(new Rectangle(Pad, 60, W - Pad * 2, 32)); }
+            if (Math.Abs(delta) > 0.4f) { _shown += delta * 0.2f; Invalidate(new Rectangle(Pad, Top0, W - Pad * 2, 40)); }
+            else if (_shown != _target) { _shown = _target; Invalidate(new Rectangle(Pad, Top0, W - Pad * 2, 40)); }
         };
         _tick.Start();
 
@@ -394,13 +406,13 @@ class SetupForm : Form
         // The heading names the page; the mark stays where it is on all three.
         string title = _page == 1 ? "Windows Update" : "PotatoGuard";
         string tag = _page == 1 ? "Choose when updates may install" : Program.Version;
-        Ui.Draw(g, title, _titleFont, Ui.Ink, new Rectangle(Pad + 56, Pad - 2, W - Pad * 2 - 86, 26), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
-        Ui.Draw(g, tag, _tagFont, Ui.Faint, new Rectangle(Pad + 56, Pad + 22, W - Pad * 2 - 86, 16), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+        Ui.Draw(g, title, _titleFont, Ui.Ink, new Rectangle(Pad + 56, Pad - 2, W - Pad * 2 - 56 - 30, 26), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+        Ui.Draw(g, tag, _tagFont, Ui.Faint, new Rectangle(Pad + 56, Pad + 24, W - Pad * 2 - 56 - 30, 18), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
 
         if (_page == 0)
         {
             Ui.Draw(g, "Keeps this PC responsive: it prevents freezes and rescues a stuck window without closing it.",
-                _smallFont, Ui.Body, new Rectangle(Pad, 62, W - Pad * 2, 34), TextFormatFlags.Left | TextFormatFlags.WordBreak);
+                _smallFont, Ui.Body, new Rectangle(Pad, Top0, W - Pad * 2, 40), TextFormatFlags.Left | TextFormatFlags.WordBreak);
             base.OnPaint(e);
             return;
         }
@@ -410,7 +422,7 @@ class SetupForm : Form
             for (int i = 0; i < 3; i++)
             {
                 Rectangle o = OptRect(i);
-                Rectangle dot = new Rectangle(o.X + 1, o.Y + 3, 10, 10);
+                Rectangle dot = new Rectangle(o.X, o.Y + 5, 10, 10);
                 // Square markers with barely rounded corners, like the buttons.
                 using (GraphicsPath box = Ui.Round(dot, 1))
                 using (Pen ring = new Pen(i == _mode ? Ui.AccentHot : Ui.Faint, 1.2f)) g.DrawPath(ring, box);
@@ -421,15 +433,15 @@ class SetupForm : Form
             }
             // What the chosen option means. The paused one is a warning.
             Ui.Draw(g, ModeNote[_mode], _tagFont, _mode == 1 ? Ui.Warn : Ui.Faint,
-                new Rectangle(Pad, H - Pad - 14, W - Pad * 2 - 100, 16), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+                new Rectangle(Pad, Top0 + 64, W - Pad * 2, 16), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
             base.OnPaint(e);
             return;
         }
 
-        Ui.Draw(g, _step, _smallFont, Ui.Body, new Rectangle(Pad, 60, W - Pad * 2 - 40, 18), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
-        Ui.Draw(g, Math.Round(Math.Max(0f, Math.Min(100f, _shown))) + "%", _smallFont, Ui.Faint, new Rectangle(W - Pad - 40, 60, 40, 18), TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
+        Ui.Draw(g, _step, _smallFont, Ui.Body, new Rectangle(Pad, Top0, W - Pad * 2 - 44, 18), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+        Ui.Draw(g, Math.Round(Math.Max(0f, Math.Min(100f, _shown))) + "%", _smallFont, Ui.Faint, new Rectangle(W - Pad - 40, Top0, 40, 18), TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
 
-        Rectangle bar = new Rectangle(Pad, 82, W - Pad * 2, 4);
+        Rectangle bar = new Rectangle(Pad, Top0 + 26, W - Pad * 2, 6);
         using (GraphicsPath tp = Ui.Round(bar, 1)) using (SolidBrush tb = new SolidBrush(Ui.Track)) g.FillPath(tb, tp);
 
         float pct = Math.Max(0f, Math.Min(100f, _shown));
@@ -544,7 +556,7 @@ class SetupForm : Form
         _go.Text = "Close";
         _go.Primary = true;
         _go.Visible = true;
-        _go.SetBounds(W - Pad - 86, H - Pad - 28, 86, 28);
+        _go.SetBounds(W - Pad - BtnW, BtnY, BtnW, BtnH);
         _go.Click -= InstallClick;
         _go.Click -= CancelClick;
         _go.Click += CloseClick;
