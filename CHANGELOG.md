@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **Tray hover text** now shows the state, free memory and commit, processor
+  use, how many programs are held back and the biggest memory user, one per
+  line.
+- README rewritten: icon, aligned tables, quick links.
+
 ## 1.1.1 - 2026-11-30
 
 - **Leftover helpers are closed.** Crash reporters and tray helpers that keep

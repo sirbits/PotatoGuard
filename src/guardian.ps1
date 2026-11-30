@@ -343,6 +343,31 @@ function Initialize-Tray {
     }
 }
 
+$script:trayText = ''
+
+function Set-TrayText($text) {
+    # The hover text. NotifyIcon.Text refuses more than 63 characters, but
+    # Windows itself shows 127, on several lines. The longer text is set on
+    # the icon directly; if that is ever refused, the first line is used.
+    if (-not $script:tray -or $text -eq $script:trayText) { return }
+    $script:trayText = $text
+    # Whole lines only: a line that does not fit is left out, never cut in half.
+    while ($text.Length -gt 127 -and $text.Contains("`n")) { $text = $text.Substring(0, $text.LastIndexOf("`n")) }
+    if ($text.Length -gt 127) { $text = $text.Substring(0, 127) }
+    try {
+        $flags = [System.Reflection.BindingFlags]'NonPublic, Instance'
+        $type = [System.Windows.Forms.NotifyIcon]
+        $type.GetField('text', $flags).SetValue($script:tray, $text)
+        if ($type.GetField('added', $flags).GetValue($script:tray)) {
+            [void]$type.GetMethod('UpdateIcon', $flags).Invoke($script:tray, @($true))
+        }
+    } catch {
+        $first = ($text -split "`n")[0]
+        if ($first.Length -gt 63) { $first = $first.Substring(0, 63) }
+        try { $script:tray.Text = $first } catch {}
+    }
+}
+
 function Show-Notice($title, $text) {
     try {
         Initialize-Tray
@@ -974,7 +999,7 @@ function Offer-Restart($name, $path) {
         $script:restartTarget = @{ name = $name; path = $path }
         $script:miRestart.Text = "Restart $name (not responding)"
         $script:miRestart.Visible = $true
-        try { $script:tray.Text = "PotatoGuard: $name is not responding" } catch {}
+        Set-TrayText "PotatoGuard: $name is not responding`nRight-click for Restart"
     } catch {}
 }
 
@@ -1521,7 +1546,27 @@ while ($true) {
     $critical = ($avail -lt $CRIT_FREE) -or ($commit -ge $CRIT_COMMIT -and $commitThin)
     $tight = ($avail -lt $TIGHT_FREE) -or ($commit -ge $TIGHT_COMMIT -and $commitThin)
     $heading = ($secondsLeft -lt 75) -and ($avail -lt 2800)      # on course to run out within 75 s
-    if ($script:tray) { try { $script:tray.Text = "PotatoGuard: $avail MB free, $commit% commit" } catch {} }
+    # ---- hover text: what the guardian sees and is doing, at a glance
+    if ($script:tray) {
+        $state = 'all calm'
+        if ($hungSince.Count -gt 0) {
+            $hn = ''
+            foreach ($id in $hungSince.Keys) { if ($procs.ContainsKey($id)) { $hn = $procs[$id].Name; break } }
+            $state = if ($hn) { "helping $hn" } else { 'helping a stuck program' }
+        }
+        elseif ($emergency) { $state = 'memory emergency' }
+        elseif ($critical) { $state = 'memory critical' }
+        elseif ($script:slowFront -ge 2) { $state = 'easing a slow window' }
+        elseif ($tight -or $heading) { $state = 'memory tight' }
+        elseif ($cpu -ge $CPU_LOWER_AT) { $state = 'processor busy' }
+        $held = @{}
+        foreach ($m in $lowered, $throttled, $bgMode, $affSet) { foreach ($k in $m.Keys) { $held[$k] = $true } }
+        $heldText = if ($held.Count -eq 0) { 'nothing' } elseif ($held.Count -eq 1) { '1 program' } else { "$($held.Count) programs" }
+        $tip = "PotatoGuard: $state`nMemory: $avail MB free, commit $commit%`nProcessor: $cpu%`nHeld back: $heldText"
+        $big = @(Top-Users $procs)
+        if ($big.Count -gt 0) { $tip += "`nBiggest: $($big[0].Name) $($big[0].MB) MB" }
+        Set-TrayText $tip
+    }
 
     # Did Windows stop scheduling us? That means the PC stalled under pressure.
     $stallNow = $false
