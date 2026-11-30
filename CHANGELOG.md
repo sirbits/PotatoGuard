@@ -1,6 +1,19 @@
 # Changelog
 
-## Unreleased
+## 1.1.2 - 2026-11-30
+
+- **Windows Update has its own setup screen.** The setup now has a Next button
+  and a second screen with three choices: Saturday and Sunday only, Off
+  (paused), or leave Windows Update alone. What the choice means is shown
+  underneath, and the paused one is marked as a warning.
+- **Weekend updates.** New mode (`-WeekendUpdates`): paused from Monday to
+  Friday, lifted on Saturday and Sunday, when Windows is also asked to check
+  for updates.
+- **Choosing "leave alone" after an earlier install** now hands the update
+  settings back exactly as they were found, instead of leaving the old pause.
+- **Undo** restores the update settings whatever mode is active that day.
+- Setup window is 420 px wide; its buttons are drawn over the window gradient
+  instead of on a flat box.
 
 - **Tray hover text** now shows the state, free memory and commit, processor
   use, how many programs are held back and the biggest memory user, one per

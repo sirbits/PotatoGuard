@@ -2,11 +2,12 @@
 #
 #   powershell -ExecutionPolicy Bypass -File install.ps1                  everything
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -NoUpdatePause   leave Windows Update alone
+#   powershell -ExecutionPolicy Bypass -File install.ps1 -WeekendUpdates  updates on Saturday and Sunday only
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -NoAdminPart     only the live guardian, no service changes
 #
 # The live guardian is installed for the signed-in user and never needs administrator rights.
 # The admin part asks for administrator approval once.
-param([switch]$NoAdminPart, [switch]$NoUpdatePause)
+param([switch]$NoAdminPart, [switch]$NoUpdatePause, [switch]$WeekendUpdates)
 
 $ErrorActionPreference = 'Stop'
 $here = $PSScriptRoot
@@ -85,6 +86,7 @@ if ($NoAdminPart) { '>> [5/5] Service changes skipped'; 'Admin part skipped.'; e
 '>> [5/5] Applying the service changes'
 $adminArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $here 'install-admin.ps1')`""
 if ($NoUpdatePause) { $adminArgs += ' -NoUpdatePause' }
+if ($WeekendUpdates) { $adminArgs += ' -WeekendUpdates' }
 try {
     Start-Process powershell.exe -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList $adminArgs
     $pf = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }

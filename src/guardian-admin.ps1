@@ -92,10 +92,31 @@ $reg = @(
 )
 # pause start times: only filled in when missing
 $pauseStarts = 'PauseUpdatesStartTime', 'PauseFeatureUpdatesStartTime', 'PauseQualityUpdatesStartTime'
-# A file named no-update-pause beside this script (install.ps1 -NoUpdatePause) leaves Windows Update alone.
+# Undo always works from the full lists, whatever the update mode is today.
+$allReg = $reg
+$allStarts = $pauseStarts
+$updateReg = @($reg | Where-Object { $_.Name -like 'Pause*' -or $_.Name -eq 'NoAutoUpdate' })
+$liftNow = $false
+# Three update modes, chosen at install:
+#   (no marker)        Windows Update stays paused.
+#   updates-weekends   paused Monday to Friday, allowed on Saturday and Sunday
+#                      (install.ps1 -WeekendUpdates). This script runs at
+#                      start-up and every 3 hours, so the switch follows the
+#                      calendar within 3 hours.
+#   no-update-pause    Windows Update is left alone (install.ps1 -NoUpdatePause).
+$handBack = $false
 if (Test-Path (Join-Path $dir 'no-update-pause')) {
     $reg = @($reg | Where-Object { $_.Name -notlike 'Pause*' -and $_.Name -ne 'NoAutoUpdate' })
     $pauseStarts = @()
+    $handBack = $true      # a pause set by an earlier install is put back as it was
+}
+elseif (Test-Path (Join-Path $dir 'updates-weekends')) {
+    $day = (Get-Date).DayOfWeek
+    if ($day -eq 'Saturday' -or $day -eq 'Sunday') {
+        $liftNow = $true
+        $reg = @($reg | Where-Object { $_.Name -notlike 'Pause*' -and $_.Name -ne 'NoAutoUpdate' })
+        $pauseStarts = @()
+    }
 }
 
 function Write-Log($text) {
@@ -168,14 +189,14 @@ if ($Undo) {
     foreach ($t in @($state.tasks.Keys)) {
         if ($state.tasks[$t] -ne 'Disabled') { $p = Split-Task $t; [void](Enable-ScheduledTask -TaskPath $p[0] -TaskName $p[1]) }
     }
-    foreach ($e in $reg) {
+    foreach ($e in $allReg) {
         $id = "$($e.Path)|$($e.Name)"
         if (-not $state.reg.ContainsKey($id)) { continue }
         $old = $state.reg[$id]
         if ($old -eq $ABSENT) { Remove-ItemProperty -Path $e.Path -Name $e.Name }
         else { Set-ItemProperty -Path $e.Path -Name $e.Name -Value $old -Type $e.Type }
     }
-    foreach ($n in $pauseStarts) {
+    foreach ($n in $allStarts) {
         $id = "$ux|$n"
         if ($state.reg.ContainsKey($id) -and $state.reg[$id] -eq $ABSENT) { Remove-ItemProperty -Path $ux -Name $n }
     }
@@ -220,6 +241,50 @@ foreach ($n in $pauseStarts) {
     $cur = (Get-ItemProperty -Path $ux -Name $n).$n
     if (-not $state.reg.ContainsKey($id)) { $state.reg[$id] = $(if ($null -eq $cur) { $ABSENT } else { $cur }); $dirty = $true }
     if (-not $cur) { Set-ItemProperty -Path $ux -Name $n -Value ((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ')) -Type String; $changed += "$n set" }
+}
+
+# Weekend: lift the pause so Windows Update can run, and ask it to look once a
+# day. What was there before PotatoGuard is recorded first, so undo still works.
+if ($liftNow) {
+    foreach ($e in $updateReg) {
+        $id = "$($e.Path)|$($e.Name)"
+        $cur = Reg-Get $e
+        if (-not $state.reg.ContainsKey($id)) { $state.reg[$id] = $cur; $dirty = $true }
+        if ("$cur" -ne "$ABSENT") { Remove-ItemProperty -Path $e.Path -Name $e.Name; $changed += "$($e.Name) lifted for the weekend" }
+    }
+    foreach ($n in $allStarts) {
+        $id = "$ux|$n"
+        $cur = (Get-ItemProperty -Path $ux -Name $n).$n
+        if (-not $state.reg.ContainsKey($id)) { $state.reg[$id] = $(if ($null -eq $cur) { $ABSENT } else { $cur }); $dirty = $true }
+        if ($cur) { Remove-ItemProperty -Path $ux -Name $n }
+    }
+    $scanStamp = Join-Path $dir 'last-update-scan.txt'
+    $uso = Join-Path $env:SystemRoot 'System32\UsoClient.exe'
+    if ((Test-Path $uso) -and (-not (Test-Path $scanStamp) -or ((Get-Date) - (Get-Item $scanStamp).LastWriteTime).TotalHours -ge 20)) {
+        & $uso StartScan
+        Set-Content -Path $scanStamp -Value (Get-Date -Format 'o') -Encoding utf8
+        $changed += 'weekend: Windows Update asked to check for updates'
+    }
+}
+
+# "Leave Windows Update alone" chosen after an install that paused it: give
+# every update value back exactly as it was found, once, then never touch it.
+if ($handBack) {
+    foreach ($e in $updateReg) {
+        $id = "$($e.Path)|$($e.Name)"
+        if (-not $state.reg.ContainsKey($id)) { continue }
+        $old = $state.reg[$id]
+        if ("$old" -eq "$ABSENT") { Remove-ItemProperty -Path $e.Path -Name $e.Name }
+        else { Set-ItemProperty -Path $e.Path -Name $e.Name -Value $old -Type $e.Type }
+        $state.reg.Remove($id); $dirty = $true
+        $changed += "$($e.Name) handed back to Windows"
+    }
+    foreach ($n in $allStarts) {
+        $id = "$ux|$n"
+        if (-not $state.reg.ContainsKey($id)) { continue }
+        if ("$($state.reg[$id])" -eq "$ABSENT") { Remove-ItemProperty -Path $ux -Name $n }
+        $state.reg.Remove($id); $dirty = $true
+    }
 }
 
 $ended = @()

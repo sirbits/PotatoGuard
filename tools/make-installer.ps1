@@ -19,7 +19,7 @@
 #   It is still an unsigned binary: SmartScreen can ask for confirmation, and
 #   signing it with a real certificate is the only way to remove that.
 param(
-    [string]$Version = '1.1.1',
+    [string]$Version = '1.1.2',
     [string]$OutDir = (Join-Path (Split-Path $PSScriptRoot -Parent) 'dist')
 )
 
@@ -196,6 +196,7 @@ static class Ui
     public static readonly Color AccentHot = ColorTranslator.FromHtml("#489A53");
     public static readonly Color AccentDown = ColorTranslator.FromHtml("#33753C");
     public static readonly Color Track = ColorTranslator.FromHtml("#4B3823");
+    public static readonly Color Warn = ColorTranslator.FromHtml("#E8A33D");
 
     public static Font Font(float size, FontStyle style)
     {
@@ -232,6 +233,9 @@ class FlatButton : Control
     {
         Text = text; Primary = primary;
         SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.UserPaint | ControlStyles.ResizeRedraw, true);
+        // Drawn over the window's own gradient, not on a flat box of its own.
+        SetStyle(ControlStyles.SupportsTransparentBackColor, true);
+        BackColor = Color.Transparent;
         Cursor = Cursors.Hand;
     }
 
@@ -252,7 +256,7 @@ class FlatButton : Control
             Color a = Ui.Accent, b = Ui.AccentHot;
             if (Down) { a = Ui.AccentDown; b = Ui.AccentDown; }
             else if (!Hot) b = Ui.Accent;
-            using (GraphicsPath path = Ui.Round(new Rectangle(0, 0, Width - 1, Height - 1), 3))
+            using (GraphicsPath path = Ui.Round(new Rectangle(0, 0, Width - 1, Height - 1), 1))
             using (LinearGradientBrush br = new LinearGradientBrush(new Rectangle(0, 0, Width, Height), a, b, 90f))
                 g.FillPath(br, path);
             Ui.Draw(g, Text, Font, Color.White, r, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter);
@@ -276,8 +280,22 @@ class SetupForm : Form
     readonly string _extra;
     readonly Image _mark;
     readonly Font _titleFont, _tagFont, _smallFont;
-    readonly FlatButton _go, _x;
+    readonly FlatButton _go, _x, _back;
     readonly Timer _tick;
+    int _mode;
+    int _page;          // 0 welcome, 1 Windows Update, 2 progress
+    int _hot = -1;      // update option under the mouse
+
+    // The Windows Update choice has a page of its own: three options, all
+    // visible at once, with what the chosen one means underneath.
+    static readonly string[] ModeName = { "Saturday and Sunday only", "Off (paused)", "Leave Windows Update alone" };
+    static readonly string[] ModeArg  = { " -WeekendUpdates", "", " -NoUpdatePause" };
+    static readonly string[] ModeNote = {
+        "Paused Monday to Friday, allowed at the weekend",
+        "No security patches will arrive",
+        "PotatoGuard does not touch updates" };
+
+    static Rectangle OptRect(int i) { return new Rectangle(Pad, 60 + i * 17, W - Pad * 2 - 100, 17); }
     Process _proc;
     bool _cancelled;
     State _state = State.Ready;
@@ -285,11 +303,14 @@ class SetupForm : Form
     string _step = "Ready to install";
     int _code;
 
-    const int W = 360, H = 150, Pad = 20;
+    const int W = 420, H = 150, Pad = 20;
 
     public SetupForm(string dir, string extra)
     {
-        _dir = dir; _extra = extra;
+        // A choice given on the command line preselects the control.
+        int mode = 0;
+        if (extra.IndexOf("-NoUpdatePause", StringComparison.OrdinalIgnoreCase) >= 0) mode = 2;
+        _dir = dir; _extra = extra.Replace(" -NoUpdatePause", "").Replace(" -WeekendUpdates", "");
 
         byte[] png = Program.Raw("potatoguard.png");
         try { _mark = Image.FromStream(new MemoryStream(png)); } catch { }
@@ -306,12 +327,20 @@ class SetupForm : Form
         DoubleBuffered = true;
         KeyPreview = true;
 
-        // One button: Install, then Cancel while it runs, then Close when done.
-        _go = new FlatButton("Install", true);
+        // One button: Next, Install, then Cancel while it runs, then Close when done.
+        _go = new FlatButton("Next", true);
         _go.SetBounds(W - Pad - 86, H - Pad - 28, 86, 28);
         _go.Font = Ui.Font(9f, FontStyle.Bold);
         _go.Click += InstallClick;
         Controls.Add(_go);
+
+        _back = new FlatButton("Back", false);
+        _back.SetBounds(W - Pad - 86, H - Pad - 28 - 30, 86, 24);
+        _back.Font = _smallFont;
+        _back.Visible = false;
+        _back.Click += delegate { if (_state == State.Ready) ShowPage(0); };
+        Controls.Add(_back);
+        _mode = mode;
 
         _x = new FlatButton("x", false);
         _x.SetBounds(W - 28, 4, 20, 20);
@@ -331,7 +360,18 @@ class SetupForm : Form
 
         MouseDown += delegate(object s, MouseEventArgs e)
         {
-            if (e.Button == MouseButtons.Left) { ReleaseCapture(); SendMessage(Handle, 0xA1, 0x2, 0); }
+            if (e.Button != MouseButtons.Left) return;
+            if (_page == 1)
+                for (int i = 0; i < 3; i++)
+                    if (OptRect(i).Contains(e.Location)) { _mode = i; Invalidate(); return; }
+            ReleaseCapture(); SendMessage(Handle, 0xA1, 0x2, 0);
+        };
+        MouseMove += delegate(object s, MouseEventArgs e)
+        {
+            int hot = -1;
+            if (_page == 1)
+                for (int i = 0; i < 3; i++) if (OptRect(i).Contains(e.Location)) hot = i;
+            if (hot != _hot) { _hot = hot; Cursor = hot >= 0 ? Cursors.Hand : Cursors.Default; Invalidate(); }
         };
     }
 
@@ -351,14 +391,46 @@ class SetupForm : Form
             g.DrawImage(_mark, new Rectangle(Pad, Pad - 2, 44, 44));
         }
 
-        Ui.Draw(g, "PotatoGuard", _titleFont, Ui.Ink, new Rectangle(Pad + 56, Pad - 2, 220, 26), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
-        Ui.Draw(g, Program.Version, _tagFont, Ui.Faint, new Rectangle(Pad + 56, Pad + 22, 60, 16), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+        // The heading names the page; the mark stays where it is on all three.
+        string title = _page == 1 ? "Windows Update" : "PotatoGuard";
+        string tag = _page == 1 ? "Choose when updates may install" : Program.Version;
+        Ui.Draw(g, title, _titleFont, Ui.Ink, new Rectangle(Pad + 56, Pad - 2, W - Pad * 2 - 86, 26), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+        Ui.Draw(g, tag, _tagFont, Ui.Faint, new Rectangle(Pad + 56, Pad + 22, W - Pad * 2 - 86, 16), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+
+        if (_page == 0)
+        {
+            Ui.Draw(g, "Keeps this PC responsive: it prevents freezes and rescues a stuck window without closing it.",
+                _smallFont, Ui.Body, new Rectangle(Pad, 62, W - Pad * 2, 34), TextFormatFlags.Left | TextFormatFlags.WordBreak);
+            base.OnPaint(e);
+            return;
+        }
+
+        if (_page == 1)
+        {
+            for (int i = 0; i < 3; i++)
+            {
+                Rectangle o = OptRect(i);
+                Rectangle dot = new Rectangle(o.X + 1, o.Y + 3, 10, 10);
+                // Square markers with barely rounded corners, like the buttons.
+                using (GraphicsPath box = Ui.Round(dot, 1))
+                using (Pen ring = new Pen(i == _mode ? Ui.AccentHot : Ui.Faint, 1.2f)) g.DrawPath(ring, box);
+                if (i == _mode)
+                    using (SolidBrush fill = new SolidBrush(Ui.AccentHot)) g.FillRectangle(fill, new Rectangle(dot.X + 3, dot.Y + 3, 5, 5));
+                Color ink = i == _mode ? Ui.Ink : (i == _hot ? Ui.Body : Ui.Muted);
+                Ui.Draw(g, ModeName[i], _smallFont, ink, new Rectangle(o.X + 20, o.Y, o.Width - 20, o.Height), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            }
+            // What the chosen option means. The paused one is a warning.
+            Ui.Draw(g, ModeNote[_mode], _tagFont, _mode == 1 ? Ui.Warn : Ui.Faint,
+                new Rectangle(Pad, H - Pad - 14, W - Pad * 2 - 100, 16), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
+            base.OnPaint(e);
+            return;
+        }
 
         Ui.Draw(g, _step, _smallFont, Ui.Body, new Rectangle(Pad, 60, W - Pad * 2 - 40, 18), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
         Ui.Draw(g, Math.Round(Math.Max(0f, Math.Min(100f, _shown))) + "%", _smallFont, Ui.Faint, new Rectangle(W - Pad - 40, 60, 40, 18), TextFormatFlags.Right | TextFormatFlags.VerticalCenter);
 
         Rectangle bar = new Rectangle(Pad, 82, W - Pad * 2, 4);
-        using (GraphicsPath tp = Ui.Round(bar, 2)) using (SolidBrush tb = new SolidBrush(Ui.Track)) g.FillPath(tb, tp);
+        using (GraphicsPath tp = Ui.Round(bar, 1)) using (SolidBrush tb = new SolidBrush(Ui.Track)) g.FillPath(tb, tp);
 
         float pct = Math.Max(0f, Math.Min(100f, _shown));
         if (pct > 0.4f)
@@ -366,7 +438,7 @@ class SetupForm : Form
             int w = (int)Math.Round(bar.Width * pct / 100f);
             if (w < 8) w = 8;
             Rectangle fill = new Rectangle(bar.X, bar.Y, w, bar.Height);
-            using (GraphicsPath fp = Ui.Round(fill, 2))
+            using (GraphicsPath fp = Ui.Round(fill, 1))
             using (LinearGradientBrush fb = new LinearGradientBrush(fill, Ui.Accent, Ui.AccentHot, 0f))
                 g.FillPath(fb, fp);
         }
@@ -374,7 +446,18 @@ class SetupForm : Form
         base.OnPaint(e);
     }
 
-    void InstallClick(object s, EventArgs e) { Install(); }
+    void ShowPage(int page)
+    {
+        _page = page;
+        _back.Visible = page == 1;
+        _go.Text = page == 0 ? "Next" : "Install";
+        _hot = -1; Cursor = Cursors.Default;
+        _go.Invalidate();
+        Invalidate();
+    }
+
+    // Next on the welcome page, Install on the Windows Update page.
+    void InstallClick(object s, EventArgs e) { if (_page == 0) ShowPage(1); else Install(); }
 
     void CancelClick(object s, EventArgs e)
     {
@@ -392,11 +475,12 @@ class SetupForm : Form
         _go.Click -= InstallClick;
         _go.Click += CancelClick;
         _target = 4; _step = "Preparing";
+        _page = 2; _back.Visible = false; _hot = -1; Cursor = Cursors.Default;
         Invalidate();
 
         Process p = new Process();
         _proc = p;
-        p.StartInfo = Program.InstallInfo(_dir, _extra);
+        p.StartInfo = Program.InstallInfo(_dir, _extra + ModeArg[_mode]);
         p.EnableRaisingEvents = true;
         p.OutputDataReceived += delegate(object s, DataReceivedEventArgs a) { if (a.Data != null) Line(a.Data); };
         p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs a) { if (a.Data != null) Line(a.Data); };

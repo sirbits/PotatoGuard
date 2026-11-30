@@ -48,7 +48,71 @@ without ever closing your work.
 
 ## Install
 
-Download **PotatoGuard-Setup.exe** from the [latest release](https://github.com/sirbits/PotatoGuard/releases/latest) and run it. One small window asks once and shows live progress. Windows asks for administrator approval once, for the optional service changes.
+<table width="100%">
+  <tr valign="top">
+    <th width="260" align="left">Step</th>
+    <th align="left">What to do</th>
+  </tr>
+  <tr valign="top">
+    <td><strong>1. Download</strong></td>
+    <td>Get <code>PotatoGuard-Setup.exe</code> from the <a href="https://github.com/sirbits/PotatoGuard/releases/latest">latest release</a>. It is one small file; there is nothing to unzip.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>2. Run it</strong></td>
+    <td>Double-click the file. If Windows shows <em>Windows protected your PC</em>, choose <strong>More info</strong>, then <strong>Run anyway</strong>.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>3. Click Next</strong></td>
+    <td>The first screen says what PotatoGuard does.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>4. Choose Windows Update</strong></td>
+    <td>Pick one: <strong>Saturday and Sunday only</strong>, <strong>Off (paused)</strong> or <strong>Leave Windows Update alone</strong>. The line underneath says what your choice means. See <a href="#windows-update">Windows Update</a>.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>5. Click Install</strong></td>
+    <td>A progress bar runs for a few seconds. Windows asks for administrator approval once, for the service changes. Choose <strong>Yes</strong>.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>6. Click Close</strong></td>
+    <td>PotatoGuard is now running and starts by itself at every sign-in. There is nothing to open and nothing to configure.</td>
+  </tr>
+</table>
+
+### Using it
+
+After installing, PotatoGuard works on its own. It lives in the notification area, next to the clock (click the small arrow there if the icon is hidden).
+
+<table width="100%">
+  <tr valign="top">
+    <th width="260" align="left">Action</th>
+    <th align="left">Result</th>
+  </tr>
+  <tr valign="top">
+    <td><strong>Hover over the icon</strong></td>
+    <td>Shows the state, free memory, processor use, how many programs are held back and the biggest memory user.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Right-click, Rescue now</strong></td>
+    <td>Relieves a PC that is lagging at this moment.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Right-click, Restart</strong></td>
+    <td>Appears only while a program is not responding. It is the only way a program gets closed, and only when you click it.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Right-click, Open log</strong></td>
+    <td>Shows everything it has done, in plain sentences.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Notifications</strong></td>
+    <td>It tells you when memory is almost full, a program is not responding, or the drive is nearly full. It never opens a window of its own.</td>
+  </tr>
+</table>
+
+### Setup options
+
+The setup can also be run from a command line.
 
 <table width="100%">
   <tr valign="top">
@@ -57,11 +121,19 @@ Download **PotatoGuard-Setup.exe** from the [latest release](https://github.com/
   </tr>
   <tr valign="top">
     <td><code>PotatoGuard-Setup.exe</code></td>
-    <td>Normal install with a progress window</td>
+    <td>Normal install, with the steps above</td>
   </tr>
   <tr valign="top">
     <td><code>PotatoGuard-Setup.exe /S</code></td>
-    <td>Silent install</td>
+    <td>Silent install. Windows Update is paused unless one of the next two options is added.</td>
+  </tr>
+  <tr valign="top">
+    <td><code>... /S -WeekendUpdates</code></td>
+    <td>Silent install, updates on Saturday and Sunday only</td>
+  </tr>
+  <tr valign="top">
+    <td><code>... /S -NoUpdatePause</code></td>
+    <td>Silent install, Windows Update left alone</td>
   </tr>
   <tr valign="top">
     <td><code>PotatoGuard-Setup.exe /verify</code></td>
@@ -86,6 +158,10 @@ powershell -ExecutionPolicy Bypass -File install\install.ps1
   <tr valign="top">
     <th width="260" align="left">Option</th>
     <th align="left">Effect</th>
+  </tr>
+  <tr valign="top">
+    <td><code>-WeekendUpdates</code></td>
+    <td>Updates on Saturday and Sunday only</td>
   </tr>
   <tr valign="top">
     <td><code>-NoUpdatePause</code></td>
@@ -337,7 +413,7 @@ Optional. It runs as SYSTEM at start-up and every 3 hours, and re-applies whatev
   </tr>
   <tr valign="top">
     <td><strong>Windows Update</strong></td>
-    <td>Paused, and paused again if Windows lifts it. Defender definitions are still refreshed once a day.</td>
+    <td>Handled the way you chose at install. Defender definitions are refreshed once a day in every case.</td>
   </tr>
   <tr valign="top">
     <td><strong>Never touched</strong></td>
@@ -345,10 +421,33 @@ Optional. It runs as SYSTEM at start-up and every 3 hours, and re-applies whatev
   </tr>
 </table>
 
-> [!WARNING]
-> Pausing Windows Update means no security patches arrive. Install with `-NoUpdatePause` if you want updates.
+### Windows Update
 
-See exactly what it changed, with the state before and now:
+You choose one of three modes on the second setup screen. Run the setup again to change it.
+
+<table width="100%">
+  <tr valign="top">
+    <th width="260" align="left">Choice</th>
+    <th align="left">What it means</th>
+  </tr>
+  <tr valign="top">
+    <td><strong>Saturday and Sunday only</strong></td>
+    <td>Updates are paused from Monday to Friday, so they never interrupt a working day. At the weekend the pause is lifted and Windows is asked to check for updates. The switch follows the calendar within 3 hours.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Off (paused)</strong></td>
+    <td>Updates stay paused, and are paused again if Windows lifts the pause.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Leave Windows Update alone</strong></td>
+    <td>PotatoGuard does not touch Windows Update at all.</td>
+  </tr>
+</table>
+
+> [!WARNING]
+> With **Off (paused)**, no security patches arrive. Choose one of the other two if you want updates.
+
+See exactly what the admin part changed, with the state before and now:
 
 ```powershell
 & "$env:ProgramFiles\PCGuardian\guardian-admin.ps1" -List

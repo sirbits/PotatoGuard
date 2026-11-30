@@ -1,6 +1,6 @@
 # PotatoGuard - Specification
 
-**Version:** 1.1.1
+**Version:** 1.1.2
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -231,8 +231,12 @@ restores recorded values and removes its task.
 Only the documented, reversible set is reduced: telemetry, diagnostics, error
 reporting, Xbox, mixed reality, maps, wallet, retail demo, search indexer,
 SysMain, selected setup/sensor services, selected telemetry tasks, Widgets,
-telemetry policy, foreground time-slice preference, and the Windows Update
-pause (opt-out with `-NoUpdatePause`).
+telemetry policy, foreground time-slice preference, and Windows Update in one
+of three modes chosen at install: paused (default on the command line),
+weekends only (`-WeekendUpdates`: paused Monday to Friday, lifted on Saturday
+and Sunday with a daily update check), or left alone (`-NoUpdatePause`, which
+also hands back a pause set by an earlier install). The setup window asks on a
+screen of its own and preselects weekends only.
 **Acceptance:** networking, Wi-Fi, hotspot, Defender, audio, certificate and
 update services are never in the list.
 
@@ -389,4 +393,4 @@ The setup package is flat: every file is unpacked side by side.
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **1.1.1**.
+a changelog entry. Current: **1.1.2**.
