@@ -106,6 +106,19 @@ Each service, task and setting is shown with its state now and what it was befor
 - **Block a start-up program:** put its name (wildcards allowed) on its own line in `%ProgramData%\PCGuardian\blocked-autostart.txt`.
 - **Logs:** `%ProgramData%\PCGuardian\guardian.log`, `%ProgramData%\PCGuardian\recovery.log` and `%ProgramFiles%\PCGuardian\admin.log`.
 
+## Self-test (from the repository)
+
+`selftest.ps1` re-runs the tray "Restart (not responding)" path on demand: it
+stages a window whose UI thread is deliberately blocked, offers the restart,
+raises the menu item's click, then checks that the stuck process was replaced
+and that the log and recovery journal recorded it. It only ever touches its own
+probe process, and it is not part of the guardian loop or of the installed
+payload.
+
+    powershell -NoProfile -ExecutionPolicy Bypass -File selftest.ps1
+
+It prints one PASS/FAIL line per check and exits 0 or 1.
+
 ## Uninstall
 
 The setup keeps a readable copy of every script in
