@@ -48,9 +48,10 @@ already stalled, so you never have to restart it.
 
 ### Repository tooling
 
-- `selftest.ps1` runs the tray Restart path end to end on demand: hung probe,
-  offer, click, checks and cleanup. It is a developer tool, kept out of the
-  installed payload and out of the guardian loop.
+- `selftest.ps1` runs the tray Restart path end to end on demand, in two cases:
+  a window that is forced (close and reopen) and one that answers the close
+  request politely (left closed, never relaunched). It is a developer tool, kept
+  out of the installed payload and out of the guardian loop.
 - **No more phantom "dwm is not responding" alerts.** Windows draws a *Ghost*
   placeholder window, owned by `dwm.exe`, in place of any program that stops
   responding; that was being reported as the compositor itself hanging, which it

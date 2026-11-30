@@ -108,11 +108,12 @@ Each service, task and setting is shown with its state now and what it was befor
 
 ## Self-test (from the repository)
 
-`selftest.ps1` re-runs the tray "Restart (not responding)" path on demand: it
-stages a window whose UI thread is deliberately blocked, offers the restart,
-raises the menu item's click, then checks that the stuck process was replaced
-and that the log and recovery journal recorded it. It only ever touches its own
-probe process, and it is not part of the guardian loop or of the installed
+`selftest.ps1` re-runs the tray "Restart (not responding)" path on demand, in
+two cases. First a window whose UI thread is blocked for good: the click must
+replace it and record that in the log and recovery journal. Then a window that
+reports as not responding but answers a normal close request: the click must let
+it close on its own and must not start a second copy. It only ever touches its
+own probe processes, and it is not part of the guardian loop or of the installed
 payload.
 
     powershell -NoProfile -ExecutionPolicy Bypass -File selftest.ps1
