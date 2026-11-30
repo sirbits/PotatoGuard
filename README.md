@@ -1,6 +1,6 @@
 # PotatoGuard
 
-**A self-healing bodyguard for slow Windows PCs. Version 1.1.0.**
+**A self-healing bodyguard for slow Windows PCs. Version 1.1.1.**
 
 It predicts memory and processor pressure before the PC stalls, and it rescues a PC that has already stalled, so you never have to restart it. Pure PowerShell, nothing to compile, no background service of its own.
 
@@ -22,6 +22,7 @@ Works on Windows 10 and 11 (Home or Pro) with the PowerShell that ships with Win
 - **Protects your memory instead of emptying it.** Under pressure, background programs get a lower memory priority so Windows reuses theirs first; only programs doing nothing are emptied while memory is merely tight.
 - **Keeps a core clear** for the program in front when a background program will not calm down, and remembers repeat offenders so they are stepped down earlier next time.
 - **Lifts every limit the moment you switch to a program.**
+- **Closes leftover helpers** (crash reporters and tray helpers whose program is closed) once they have sat idle for a minute. One that is working or has a window is never closed.
 - **Detects a system stall** by noticing the guardian woke up late, then trims immediately.
 - **Predicts the freeze:** a least-squares trend of free memory and commit projects when the PC would run out and starts relief 75 seconds before that point.
 - **Catches a ballooning program** that grows by 200 MB or 3% of RAM in a minute, before it eats the PC.
@@ -118,6 +119,7 @@ Each service, task and setting is shown with its state now and what it was befor
 
 - **Keep a service running:** put its name on its own line in `%ProgramFiles%\PCGuardian\keep-services.txt`, then set it back to Manual or Automatic in Services.
 - **Never touch a program** (a build, a recording, a call): put its name, without `.exe`, on its own line in `%ProgramData%\PCGuardian\protected.txt`.
+- **Close a leftover helper:** add a line to `%ProgramData%\PCGuardian\idle-helpers.txt`, either `helper = program, program` (closed while none of those programs is open) or just `helper` (closed whenever it sits idle in the background).
 - **Forget what it learned:** delete `%ProgramData%\PCGuardian\learned-hogs.txt`.
 - **Block a start-up program:** put its name (wildcards allowed) on its own line in `%ProgramData%\PCGuardian\blocked-autostart.txt`.
 - **Logs:** `%ProgramData%\PCGuardian\guardian.log`, `%ProgramData%\PCGuardian\recovery.log` and `%ProgramFiles%\PCGuardian\admin.log`.

@@ -1,5 +1,16 @@
 # Changelog
 
+## 1.1.1 - 2026-11-30
+
+- **Leftover helpers are closed.** Crash reporters and tray helpers that keep
+  running after their program is closed (Adobe, Chrome's crash handler) are
+  ended once they have sat idle for a minute. A helper that is doing work, has
+  a window, or is on a spared list is never closed, so an update in progress
+  is not interrupted.
+- **`idle-helpers.txt`:** add your own, as `helper = program, program` (closed
+  while none of those programs is open) or just `helper` (closed whenever it
+  sits idle in the background).
+
 ## 1.1.0 - 2026-11-30
 
 Prevention first, and a rescue that closes nothing.

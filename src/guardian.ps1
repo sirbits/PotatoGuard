@@ -1,4 +1,4 @@
-# PotatoGuard 1.1.0 - self-healing, high-aggression mode.
+# PotatoGuard 1.1.1 - self-healing, high-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -71,7 +71,7 @@
 
 param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then exit
 
-$VERSION = '1.1.0'
+$VERSION = '1.1.1'
 $ErrorActionPreference = 'SilentlyContinue'
 $dir = Join-Path $env:ProgramData 'PCGuardian'
 $log = Join-Path $dir 'guardian.log'
@@ -793,20 +793,67 @@ $idleHelpers = @{
     'AdobeCollabSync' = @('Acrobat', 'AcroRd32', 'AcroCEF', 'AdobeAcrobat')
     'armsvc'          = @('Acrobat', 'AcroRd32', 'AdobeARM')
     'AdobeARM'        = @('Acrobat', 'AcroRd32')
+    'AcroTray'        = @('Acrobat', 'AcroRd32')
+    'GoogleCrashHandler'   = @('chrome')
+    'GoogleCrashHandler64' = @('chrome')
 }
 
-function Close-IdleHelpers($procs) {
-    $closed = @()
-    $running = @($procs.Values | ForEach-Object { $_.Name } | Select-Object -Unique)
-    foreach ($helper in $idleHelpers.Keys) {
-        if ($running -notcontains $helper) { continue }
-        $inUse = $false
-        foreach ($owner in $idleHelpers[$helper]) { if ($running -contains $owner) { $inUse = $true } }
-        if ($inUse) { continue }
-        Get-Process -Name $helper | Stop-Process -Force
-        $closed += $helper
+# Your own additions, one per line, in idle-helpers.txt beside the log:
+#   helper = program, program     closed while none of those programs is open
+#   helper                        closed whenever it sits idle in the background
+# The built-in list is short on purpose: only helpers that do nothing useful
+# once their program is closed.
+$helperFile = Join-Path $dir 'idle-helpers.txt'
+if (-not (Test-Path $helperFile)) {
+    Set-Content $helperFile '# helper = program, program   (closed while none of those programs is open)', '# helper                      (closed whenever it sits idle in the background)'
+}
+$script:userHelpers = @{}
+$helperCpu = @{}     # pid -> processor seconds at the previous look
+
+function Load-Helpers {
+    $h = @{}
+    foreach ($line in @(Get-Content $helperFile)) {
+        $line = "$line".Trim()
+        if (-not $line -or $line.StartsWith('#')) { continue }
+        $parts = $line.Split('=', 2)
+        $name = ($parts[0] -replace '\.exe\s*$', '').Trim()
+        if (-not $name) { continue }
+        $owners = @()
+        if ($parts.Count -gt 1) { $owners = @($parts[1].Split(',') | ForEach-Object { ($_ -replace '\.exe\s*$', '').Trim() } | Where-Object { $_ }) }
+        $h[$name] = $owners
     }
-    return $closed
+    $script:userHelpers = $h
+}
+Load-Helpers
+
+function Close-IdleHelpers($procs) {
+    # A helper is closed only when all of this is true: its program is not
+    # open, it is not on a spared list, it has no window, and it has done no
+    # work since the last look a minute ago. The last test is what keeps an
+    # updater from being closed in the middle of an update.
+    $closed = @()
+    $all = @{}
+    foreach ($k in $idleHelpers.Keys) { $all[$k] = $idleHelpers[$k] }
+    foreach ($k in $script:userHelpers.Keys) { $all[$k] = $script:userHelpers[$k] }
+    $running = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($p in $procs.Values) { if ($p.Name) { [void]$running.Add($p.Name) } }
+    $f = Front-Name $procs
+    $seen = @{}
+    foreach ($p in $procs.Values) {
+        if (-not $p.Name -or -not $all.ContainsKey($p.Name)) { continue }
+        if ($p.Id -eq $PID -or $spare.Contains($p.Name) -or $p.Name -eq $f[1]) { continue }
+        $inUse = $false
+        foreach ($owner in $all[$p.Name]) { if ($running.Contains($owner)) { $inUse = $true; break } }
+        if ($inUse) { continue }
+        $seen[$p.Id] = $true
+        $cur = $p.TotalProcessorTime.TotalSeconds
+        $prev = $helperCpu[$p.Id]; $helperCpu[$p.Id] = $cur
+        if ($null -eq $cur -or $null -eq $prev -or ($cur - $prev) -gt 0.5) { continue }   # first sight, unreadable, or busy
+        try { if ($p.MainWindowHandle -ne [IntPtr]::Zero) { continue } } catch { continue }
+        try { $p.Kill(); $closed += $p.Name } catch {}
+    }
+    foreach ($id in @($helperCpu.Keys)) { if (-not $seen.ContainsKey($id)) { $helperCpu.Remove($id) } }
+    return @($closed | Select-Object -Unique)
 }
 
 # ---- Bluetooth: off after a spell with nothing connected ----------------
@@ -1597,7 +1644,7 @@ while ($true) {
         Check-Runaways $procs
         Check-Growth $procs $now $total      # FR-5 compares 60 s baselines
     }
-    if (($now - $lastAuto).TotalMinutes -ge 10) { $lastAuto = $now; Check-Autostart; Update-Spare $true }
+    if (($now - $lastAuto).TotalMinutes -ge 10) { $lastAuto = $now; Check-Autostart; Update-Spare $true; Load-Helpers }
 
     # ---- you stepped away: one thorough release per absence
     $idle = [PCG]::IdleSeconds()

@@ -1,6 +1,6 @@
 # PotatoGuard - Specification
 
-**Version:** 1.1.0
+**Version:** 1.1.1
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -290,10 +290,18 @@ processor use is 75% or more, and at AboveNormal while memory is critical, the
 foreground is slow or a window is hung.
 **Acceptance:** the priority follows the state within one tick.
 
+### FR-30 - Idle helpers
+A helper process on the built-in list or in `idle-helpers.txt` is ended when its
+program is not open, it has no window, it is not spared, and it used under
+0.5 s of processor time since the look a minute earlier.
+**Acceptance:** a helper whose program is open, or that is working, is never
+ended; ending needs two looks a minute apart.
+
 ## 6. Safety requirements
 
 - **SR-1** Never terminate a user application, except the shell per FR-10 and a
   program confirmed hung per FR-9, and that one only on the user's click.
+  Idle helper processes per FR-30 are not user applications.
 - **SR-2** The live guardian never changes a system setting or registry value.
 - **SR-3** Every admin change is recorded first and is reversible.
 - **SR-4** The live guardian never requests elevation.
@@ -363,6 +371,7 @@ foreground is slow or a window is hung.
 | FR-27 | `Release-Program`, front block in main loop |
 | FR-28 | `Update-Spare`, `$spare` |
 | FR-29 | self-priority block in main loop |
+| FR-30 | `Close-IdleHelpers`, `Load-Helpers`, `$idleHelpers` |
 
 ## 9a. Repository layout
 
@@ -380,4 +389,4 @@ The setup package is flat: every file is unpacked side by side.
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **1.1.0**.
+a changelog entry. Current: **1.1.1**.

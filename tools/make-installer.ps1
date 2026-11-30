@@ -19,7 +19,7 @@
 #   It is still an unsigned binary: SmartScreen can ask for confirmation, and
 #   signing it with a real certificate is the only way to remove that.
 param(
-    [string]$Version = '1.1.0',
+    [string]$Version = '1.1.1',
     [string]$OutDir = (Join-Path (Split-Path $PSScriptRoot -Parent) 'dist')
 )
 
