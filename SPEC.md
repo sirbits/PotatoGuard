@@ -72,6 +72,11 @@ last 60 s and predicts the seconds until each hits its emergency floor.
 ±20% of the true time to floor; when flat, the horizon is unbounded.
 
 ### FR-3 — Adaptive pressure classes
+A commit percentage on its own is not pressure: Windows runs at 80-85% commit
+in normal use while plenty of memory is free. Commit only raises a class when
+free memory is also below 1.6 × the tight floor.
+
+
 Pressure is classified as emergency / critical / tight / normal using both
 absolute MB floors and commit percentage, scaled to installed RAM.
 **Acceptance:** on 8 GB, classes trigger at ≈250 MB / 450 MB / 800 MB free;
@@ -112,8 +117,22 @@ dropped to lowest priority + efficiency mode until it calms.
 
 ### FR-9 — Hung window rescue
 A window that stops responding gets priority, normal scheduling and memory
-within 8 s; the user is told after 30 s.
-**Acceptance:** one boost per hang, notice once, state cleared on recovery.
+within 8 s; the user is told after 30 s. After 60 s still not responding:
+
+- a program that can be reopened with nothing lost (`Taskmgr`) is closed and
+  started again, but only once the close is confirmed — never two copies;
+- any other program is offered as one click in the tray menu
+  ("Restart <name> (not responding)"), because ending it could lose work;
+- if it runs with more rights than the guardian (Task Manager opened as
+  administrator), the close is refused and the user is told to end it;
+  a program that cannot be closed is not announced more than once per 5 min.
+
+Windows draws a **Ghost** placeholder window, owned by `dwm.exe`, in place of
+any program that stops responding. Those windows are not hung programs: they
+are ignored, and `dwm` itself is never reported as hung or restarted.
+**Acceptance:** `dwm` never appears in the log as not responding; a hung
+`Taskmgr` is restarted once per hang with one instance left afterwards; the
+restart is journalled as `hang-restart` (or `hang-blocked` when refused).
 
 ### FR-10 — Shell self-heal
 If `explorer.exe` stops responding for 20 s, the shell is restarted so the
@@ -215,7 +234,9 @@ icon is the 16 px frame of the program's own file.
 
 ## 6. Safety requirements
 
-- **SR-1** Never terminate a user application. Shell restart only per FR-10.
+- **SR-1** Never terminate a user application, except the shell per FR-10 and a
+  program confirmed hung per FR-9 (only `Taskmgr` unattended; everything else
+  only on the user's click).
 - **SR-2** The live guardian never changes a system setting or registry value.
 - **SR-3** Every admin change is recorded first and is reversible.
 - **SR-4** The live guardian never requests elevation.

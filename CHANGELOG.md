@@ -29,9 +29,26 @@ already stalled, so you never have to restart it.
   efficiency mode.
 - **Throttles a background program** that keeps a core busy for four minutes.
 - **Rescues a frozen window** with priority, normal scheduling and memory within
-  8 seconds, and says so if it has not recovered after 30.
+  8 seconds, and says so if it has not recovered after 30. After a minute it
+  actually rescues it: a hung Task Manager is closed and reopened (only once the
+  close is confirmed), anything else is offered as one click in the tray menu.
+  If the program runs with more rights than the guardian, it says so instead of
+  pretending.
+- **No more phantom "dwm is not responding" alerts.** Windows draws a *Ghost*
+  placeholder window, owned by `dwm.exe`, in place of any program that stops
+  responding; that was being reported as the compositor itself hanging, which it
+  never was. Ghost windows are ignored, and `dwm` is never touched.
+- **Commit is no longer treated as pressure on its own.** Windows sits at 80-85%
+  commit in normal use; the old rule fired a release pass every 20 seconds that
+  freed 0 MB, and the churn was its own kind of lag. Commit now only counts when
+  free memory is also short, and a pass that frees nothing backs off (up to 5×)
+  instead of repeating.
+- **Bounded ticks on a loaded PC:** when the process snapshot alone is slow, the
+  optional sweeps are skipped that tick instead of adding to it (one measured
+  tick was 3 s).
 - **Detects a system stall** by noticing the guardian woke up late, then trims
-  immediately.
+  immediately. A gap longer than two minutes is treated as sleep/hibernate, not
+  a stall, so waking the PC no longer triggers a rescue.
 - **Predicts the freeze:** a least-squares trend of free memory and commit
   projects when the PC would run out and starts relief 75 seconds early.
 - **Catches a ballooning program** that grows by 200 MB or 3% of RAM in a
