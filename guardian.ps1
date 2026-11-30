@@ -191,7 +191,9 @@ function Write-Journal($kind, $text) {
     # FR-13: one JSON object per line, bounded, so it can never grow forever.
     try {
         $a = 0; $t = 0; $c = 0
-        [PCG]::Mem([ref]$a, [ref]$t, [ref]$c)
+        # The numbers are context, not the record: a failure reading memory must
+        # not swallow the entry itself.
+        try { [PCG]::Mem([ref]$a, [ref]$t, [ref]$c) } catch {}
         $line = [ordered]@{ at = (Get-Date).ToString('o'); kind = $kind; freeMB = $a; commitPct = $c; detail = $text }
         Add-Content -Path $journal -Value ($line | ConvertTo-Json -Compress)
         if ((Test-Path $journal) -and (Get-Item $journal).Length -gt 200KB) {
@@ -201,6 +203,8 @@ function Write-Journal($kind, $text) {
 }
 
 $script:tray = $null
+$script:miRestart = $null
+$script:restartTarget = $null
 $script:rescueRequested = $false
 
 function Initialize-Tray {
@@ -210,16 +214,10 @@ function Initialize-Tray {
     try {
         if ($script:tray) { return }
         $script:tray = New-Object System.Windows.Forms.NotifyIcon
-        # The program's own mark, at the tray's real size. A system shield is
-        # only the fallback if the .ico is missing or unreadable.
-        $icoFile = Join-Path $PSScriptRoot 'potatoguard.ico'
-        try {
-            if (Test-Path $icoFile) {
-                $sz = [System.Windows.Forms.SystemInformation]::SmallIconSize
-                $script:tray.Icon = New-Object System.Drawing.Icon($icoFile, $sz.Width, $sz.Height)
-            } else { $script:tray.Icon = [System.Drawing.SystemIcons]::Shield }
-        } catch { $script:tray.Icon = [System.Drawing.SystemIcons]::Shield }
-        $script:tray.Text = "PotatoGuard $VERSION"
+        # The menu is built before anything that can fail: previously a bad icon
+        # path threw out of this function after the tray existed, so the menu was
+        # never built, every later call returned early, and the tray silently had
+        # no Restart item at all.
         $menu = New-Object System.Windows.Forms.ContextMenuStrip
         $miRescue = $menu.Items.Add('Rescue now (release memory and CPU)')
         $miRescue.Add_Click({ $script:rescueRequested = $true })
@@ -243,8 +241,24 @@ function Initialize-Tray {
         $miAbout = $menu.Items.Add("PotatoGuard $VERSION - guarding")
         $miAbout.Enabled = $false
         $script:tray.ContextMenuStrip = $menu
+
+        # The program's own mark, at the tray's real size. A system shield is
+        # only the fallback if the .ico is missing or unreadable.
+        $script:tray.Icon = [System.Drawing.SystemIcons]::Shield
+        $icoFile = if ($PSScriptRoot) { Join-Path $PSScriptRoot 'potatoguard.ico' } else { '' }
+        if ($icoFile -and (Test-Path $icoFile)) {
+            try {
+                $sz = [System.Windows.Forms.SystemInformation]::SmallIconSize
+                $script:tray.Icon = New-Object System.Drawing.Icon($icoFile, $sz.Width, $sz.Height)
+            } catch {}
+        }
+        $script:tray.Text = "PotatoGuard $VERSION"
         $script:tray.Visible = $true
-    } catch {}
+    } catch {
+        # Leave nothing half-built: a later call may then succeed.
+        try { if ($script:tray) { $script:tray.Dispose() } } catch {}
+        $script:tray = $null
+    }
 }
 
 function Show-Notice($title, $text) {

@@ -38,6 +38,13 @@ already stalled, so you never have to restart it.
 - **One hang, one notice.** Windows swaps a hung window for a placeholder and
   back; that flicker used to reset the hang state and repeat the balloon every
   20 seconds. A single missed tick no longer counts as a recovery.
+- **The tray menu can no longer come up empty.** The menu is now built before
+  anything that can fail. Previously an icon path that could not be resolved
+  threw out of the tray setup *after* the tray existed, so the menu was never
+  built, every later call returned early, and the Restart item silently did not
+  exist at all.
+- **A recovery entry is no longer lost** when the memory reading fails at the
+  moment it is written; the numbers are context, the entry is the record.
 - **No more phantom "dwm is not responding" alerts.** Windows draws a *Ghost*
   placeholder window, owned by `dwm.exe`, in place of any program that stops
   responding; that was being reported as the compositor itself hanging, which it
