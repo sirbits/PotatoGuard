@@ -117,15 +117,17 @@ dropped to lowest priority + efficiency mode until it calms.
 
 ### FR-9 — Hung window rescue
 A window that stops responding gets priority, normal scheduling and memory
-within 8 s; the user is told after 30 s. After 60 s still not responding:
+within 8 s; the user is told after 30 s and the program is then **left alone**.
 
-- a program that can be reopened with nothing lost (`Taskmgr`) is closed and
-  started again, but only once the close is confirmed — never two copies;
-- any other program is offered as one click in the tray menu
-  ("Restart <name> (not responding)"), because ending it could lose work;
-- if it runs with more rights than the guardian (Task Manager opened as
-  administrator), the close is refused and the user is told to end it;
-  a program that cannot be closed is not announced more than once per 5 min.
+- **No program is ever closed automatically**, not even Task Manager: ending any
+  program can lose unsaved work, and a rescued-but-restarted program is a
+  failure, not a rescue. The rescue is to relieve the machine and wait.
+- After 60 s still hung, a one-click "Restart <name> (not responding)" appears
+  in the tray menu. It asks the program to close properly first and only forces
+  it if the program does not answer that.
+- If it runs with more rights than the guardian, the close is refused; the user
+  is told to end it themselves. A program that cannot be closed is announced at
+  most once per 5 minutes, and one hang produces one notice, not one per tick.
 
 Windows draws a **Ghost** placeholder window, owned by `dwm.exe`, in place of
 any program that stops responding. Those windows are not hung programs: they

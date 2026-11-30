@@ -230,7 +230,7 @@ function Initialize-Tray {
         $script:miRestart.Visible = $false
         $script:miRestart.Add_Click({
             $t = $script:restartTarget
-            if ($t) { Restart-Stuck $t.name $t.path }
+            if ($t) { Restart-Stuck $t.name $t.path $true }
             $script:restartTarget = $null
             if ($script:miRestart) { $script:miRestart.Visible = $false }
         })
@@ -603,20 +603,33 @@ $lastHelpers = Get-Date
 $hungSince = @{}     # pid -> when it was first seen not responding
 $hungTold = @{}      # pid -> notice already shown
 $hungRestarted = @{} # pid -> restart already attempted
+$hungMiss = @{}      # pid -> ticks in a row it was not seen hung
 $script:hangLogged = @{}  # pid -> when it was last written to the log
+$script:lastFree = 0     # free MB at the last memory read, for hang logs
+$script:lastCommit = 0   # commit % at the last memory read
 $boosted = @{}       # pid -> priority before the guardian raised it
 
-# Programs that can be closed and reopened with nothing lost. Anything else is
-# offered to you in the tray instead of being killed behind your back.
-$autoRestart = 'Taskmgr'
+# Nothing is restarted without a click: even Task Manager can be in the middle
+# of something, and ending any program can lose unsaved work.
 
-function Restart-Stuck($name, $path) {
+function Restart-Stuck($name, $path, $gentle = $false) {
     # Once a program has stopped answering, raising its priority or freeing
     # memory does nothing for it: it is blocked, not busy. Closing it and
-    # starting it again is the only rescue that works.
+    # starting it again is the last resort, never the first step.
     $before = @(Get-Process -Name $name -ErrorAction SilentlyContinue)
     $stuck = @($before | Where-Object { -not $_.Responding })
     if ($stuck.Count -eq 0) { return }
+    if ($gentle) {
+        # You asked for this restart, so give the program a chance to exit
+        # properly (and to offer to save) before anything is forced.
+        foreach ($s in $stuck) { try { [void]$s.CloseMainWindow() } catch {} }
+        Start-Sleep -Seconds 3
+        $stillStuck = @(Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { -not $_.Responding })
+        if ($stillStuck.Count -eq 0) {
+            Write-Log "$name answered the close request and was left running"
+            return
+        }
+    }
     foreach ($s in $stuck) { try { $s.Kill() } catch {} }
     Start-Sleep -Milliseconds 800
     $after = @(Get-Process -Name $name -ErrorAction SilentlyContinue)
@@ -699,33 +712,37 @@ function Check-Hung($procs, $now) {
             # account (dwm, for one) refuses the priority change, and logging
             # "gave it priority" for that read as a rescue that never occurred.
             $did = if ($raised) { 'gave it priority and released' } else { 'released' }
-            Write-Log "$($p.Name) stopped responding: $did $($r[1]) MB"
+            # Name the circumstances around the hang: if other programs are
+            # stuck at the same moment, that is the useful fact, and it is one
+            # we can actually establish without kernel privileges.
+            $others = @($hungSince.Keys | Where-Object { $_ -ne $p.Id })
+            $also = if ($others.Count -gt 0) { "; $($others.Count) other program(s) are stuck at the same time" } else { '' }
+            Write-Log "$($p.Name) stopped responding: $did $($r[1]) MB; free $script:lastFree MB, commit $script:lastCommit%$also"
         }
         if ($secs -ge 30 -and -not $hungTold.ContainsKey($p.Id)) {
             $hungTold[$p.Id] = $true
             $path = ''
             try { $path = $p.Path } catch {}
-            if ($autoRestart -contains $p.Name) {
-                Write-Log "$($p.Name) still not responding after 30 s: it will be restarted if it does not recover"
-            } else {
-                Offer-Restart $p.Name $path
-                Show-Notice "$($p.Name) is not responding" 'It has been given more room. If it does not recover in a minute, right-click the PotatoGuard tray icon and choose Restart.'
-            }
-            Write-Log "$($p.Name) still not responding after 30 s: notice shown"
+            Write-Log "$($p.Name) still not responding after 30 s: giving it room, nothing is closed automatically"
+            Offer-Restart $p.Name $path
+            Show-Notice "$($p.Name) is not responding" 'It has been given more room, and it is left alone in case it has unsaved work. If it does not recover, right-click the PotatoGuard tray icon and choose Restart.'
         }
         if ($secs -ge 60 -and -not $hungRestarted.ContainsKey($p.Id)) {
+            # No program is ever closed without the user asking: a restart can
+            # lose unsaved work, so the offer stays one click away instead.
             $hungRestarted[$p.Id] = $true
-            if ($autoRestart -contains $p.Name) {
-                $path = ''
-                try { $path = $p.Path } catch {}
-                Restart-Stuck $p.Name $path
-            } elseif (-not $hungTold.ContainsKey($p.Id)) {
-                Offer-Restart $p.Name ''
-            }
+            Offer-Restart $p.Name ''
+            Write-Log "$($p.Name) has not responded for a minute: restart offered in the tray, nothing closed without your click"
         }
     }
     foreach ($id in @($hungSince.Keys)) {
-        if ($seen.ContainsKey($id)) { continue }
+        if ($seen.ContainsKey($id)) { $hungMiss.Remove($id); continue }
+        # Windows swaps a hung window for a placeholder and back, so one missed
+        # tick is not a recovery. Without this the notice and the restart offer
+        # were repeated every 20 s instead of once per hang.
+        $hungMiss[$id] = 1 + [int]$hungMiss[$id]
+        if ($hungMiss[$id] -lt 3) { continue }
+        $hungMiss.Remove($id)
         if ($boosted.ContainsKey($id)) {
             # EcoQoS may have been cleared while it was frozen; the priority
             # record belongs to this function only.
@@ -1027,6 +1044,7 @@ while ($true) {
     [PCG]::Mem([ref]$avail, [ref]$total, [ref]$commit)
     $cpu = [PCG]::Cpu()
     $now = Get-Date
+    $script:lastFree = $avail; $script:lastCommit = $commit
 
     # Tray menu rescue: run it now, and do not mistake its own pause for a stall.
     if ($script:rescueRequested) {

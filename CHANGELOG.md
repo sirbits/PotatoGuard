@@ -29,11 +29,15 @@ already stalled, so you never have to restart it.
   efficiency mode.
 - **Throttles a background program** that keeps a core busy for four minutes.
 - **Rescues a frozen window** with priority, normal scheduling and memory within
-  8 seconds, and says so if it has not recovered after 30. After a minute it
-  actually rescues it: a hung Task Manager is closed and reopened (only once the
-  close is confirmed), anything else is offered as one click in the tray menu.
-  If the program runs with more rights than the guardian, it says so instead of
-  pretending.
+  8 seconds, and says so if it has not recovered after 30. It is then left
+  running: **nothing is ever closed automatically**, even Task Manager, because
+  a restart can lose unsaved work. After a minute the tray offers
+  "Restart <name> (not responding)" as one click, and that asks the program to
+  close properly before forcing anything. If it runs with more rights than the
+  guardian, PotatoGuard says so rather than pretending it rescued it.
+- **One hang, one notice.** Windows swaps a hung window for a placeholder and
+  back; that flicker used to reset the hang state and repeat the balloon every
+  20 seconds. A single missed tick no longer counts as a recovery.
 - **No more phantom "dwm is not responding" alerts.** Windows draws a *Ghost*
   placeholder window, owned by `dwm.exe`, in place of any program that stops
   responding; that was being reported as the compositor itself hanging, which it
