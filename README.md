@@ -1,210 +1,352 @@
-<p align="center">
-  <img src="assets/potatoguard.png" alt="PotatoGuard" width="128">
-</p>
+<div align="center">
 
-<h1 align="center">PotatoGuard</h1>
+<img src="assets/potatoguard.png" alt="PotatoGuard" width="120">
 
-<p align="center">
-  <strong>A self-healing bodyguard for slow Windows PCs.</strong><br>
-  It sees a freeze coming, prevents it, and rescues the PC when one happens anyway, without closing your work.
-</p>
+# PotatoGuard
 
-<p align="center">
-  <a href="https://github.com/sirbits/PotatoGuard/releases/latest"><img src="https://img.shields.io/github/v/release/sirbits/PotatoGuard?label=release" alt="Latest release"></a>
-  <img src="https://img.shields.io/badge/Windows-10%20%7C%2011-blue" alt="Windows 10 and 11">
-  <img src="https://img.shields.io/badge/PowerShell-5.1-blue" alt="PowerShell 5.1">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-green" alt="MIT license"></a>
-</p>
+**A self-healing bodyguard for slow Windows PCs.**
 
----
+It sees a freeze coming, prevents it, and rescues the PC when one happens anyway,<br>
+without ever closing your work.
 
-## Contents
+<a href="https://github.com/sirbits/PotatoGuard/releases/latest"><img src="https://img.shields.io/github/v/release/sirbits/PotatoGuard?label=release&color=2ea44f" alt="Latest release"></a>
+<img src="https://img.shields.io/badge/Windows-10%20%7C%2011-0078d4" alt="Windows 10 and 11">
+<img src="https://img.shields.io/badge/PowerShell-5.1-5391fe" alt="PowerShell 5.1">
+<a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-lightgrey" alt="MIT license"></a>
 
-- [Why](#why)
-- [Install](#install)
-- [What it does](#what-it-does)
-- [How a freeze is handled](#how-a-freeze-is-handled)
-- [Rescue on demand](#rescue-on-demand)
-- [Make it yours](#make-it-yours)
-- [Logs](#logs)
-- [The admin part](#the-admin-part)
-- [Uninstall](#uninstall)
-- [Antivirus and SmartScreen](#antivirus-and-smartscreen)
-- [Repository layout](#repository-layout)
-- [Building and testing](#building-and-testing)
-- [License](#license)
+<br>
 
-## Why
+**[Download](https://github.com/sirbits/PotatoGuard/releases/latest)** &nbsp;·&nbsp;
+**[Install](#install)** &nbsp;·&nbsp;
+**[What it does](#what-it-does)** &nbsp;·&nbsp;
+**[Settings](#settings)** &nbsp;·&nbsp;
+**[Specification](docs/SPEC.md)** &nbsp;·&nbsp;
+**[Changelog](CHANGELOG.md)**
 
-A PC with a slow processor and little memory does not fail all at once. It
-hesitates, then stutters, then a window turns white and says *not responding*.
-Most tools react at that last step, and the usual reaction is to close the
-program, which loses whatever was not saved.
+</div>
 
-PotatoGuard works the other way round:
+<br>
 
-1. **Prevent.** Keep the program you are using supplied with processor time and
-   memory, so the hesitation never becomes a freeze.
-2. **Rescue.** When a window does stop answering, find out why and remove what
-   stands in its way.
-3. **Never destroy.** No program is closed without your click.
+<table width="100%">
+  <tr valign="top">
+    <td width="33%" align="center">
+      <h3>Prevent</h3>
+      The program you are using is kept supplied with processor time and memory, so a hesitation never becomes a freeze.
+    </td>
+    <td width="33%" align="center">
+      <h3>Rescue</h3>
+      When a window stops answering, PotatoGuard finds out why and removes what stands in its way.
+    </td>
+    <td width="33%" align="center">
+      <h3>Never destroy</h3>
+      No program is closed without your click. Unsaved work stays where it is.
+    </td>
+  </tr>
+</table>
 
-It is plain PowerShell that ships with Windows. Nothing to compile, no service
-of its own, no network access, no telemetry.
+<br>
 
 ## Install
 
-Download **PotatoGuard-Setup.exe** from the
-[latest release](https://github.com/sirbits/PotatoGuard/releases/latest) and run
-it. One small window asks once and shows live progress. Windows asks for
-administrator approval once, for the optional service changes.
+Download **PotatoGuard-Setup.exe** from the [latest release](https://github.com/sirbits/PotatoGuard/releases/latest) and run it. One small window asks once and shows live progress. Windows asks for administrator approval once, for the optional service changes.
 
-| Command | Effect |
-| --- | --- |
-| `PotatoGuard-Setup.exe` | normal install with a progress window |
-| `PotatoGuard-Setup.exe /S` | silent install |
-| `PotatoGuard-Setup.exe /verify` | unpack the payload to `%TEMP%\PotatoGuard-setup` and install nothing |
+<table width="100%">
+  <tr valign="top">
+    <th width="260" align="left">Command</th>
+    <th align="left">Effect</th>
+  </tr>
+  <tr valign="top">
+    <td><code>PotatoGuard-Setup.exe</code></td>
+    <td>Normal install with a progress window</td>
+  </tr>
+  <tr valign="top">
+    <td><code>PotatoGuard-Setup.exe /S</code></td>
+    <td>Silent install</td>
+  </tr>
+  <tr valign="top">
+    <td><code>PotatoGuard-Setup.exe /verify</code></td>
+    <td>Unpack the payload to <code>%TEMP%\PotatoGuard-setup</code> and install nothing</td>
+  </tr>
+</table>
 
-Prefer to read the code first? The setup runs exactly the files in this
-repository. Clone it and run, in a normal PowerShell window:
+**Requirements:** Windows 10 or 11, Home or Pro, with the built-in Windows PowerShell 5.1. Nothing else to install.
+
+<details>
+<summary><strong>Install from source instead</strong></summary>
+
+<br>
+
+The setup runs exactly the files in this repository. Clone it and run, in a normal PowerShell window:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File install\install.ps1
 ```
 
-| Option | Effect |
-| --- | --- |
-| `-NoUpdatePause` | leave Windows Update alone |
-| `-NoAdminPart` | install only the live guardian, with no service changes and no administrator prompt |
+<table width="100%">
+  <tr valign="top">
+    <th width="260" align="left">Option</th>
+    <th align="left">Effect</th>
+  </tr>
+  <tr valign="top">
+    <td><code>-NoUpdatePause</code></td>
+    <td>Leave Windows Update alone</td>
+  </tr>
+  <tr valign="top">
+    <td><code>-NoAdminPart</code></td>
+    <td>Install only the live guardian: no service changes, no administrator prompt</td>
+  </tr>
+</table>
 
-**Requirements:** Windows 10 or 11 (Home or Pro) with the built-in Windows
-PowerShell 5.1.
+</details>
 
 ## What it does
 
-The live guardian runs as you, from sign-in, and never needs administrator
-rights.
+The live guardian runs as you, from sign-in, and never needs administrator rights. It is plain PowerShell: no service of its own, no network access, no telemetry.
 
 ### Before a freeze
 
-| Measure | What happens |
-| --- | --- |
-| Early warning | Every tick, the window in front is asked to answer within 150 ms. Slow twice in a row, it gets priority and the background is stepped down, seconds before Windows would call it *not responding*. |
-| Memory forecast | A least-squares trend of free memory and commit projects when the PC would run out. Relief starts 75 seconds before that point. |
-| Memory priority | Under pressure, background programs get a lower memory priority, so Windows reuses their memory first and the program in front keeps its own. |
-| Careful release | While memory is only tight, only programs doing nothing are emptied. A working program would read everything straight back, which is a stutter caused by the cure. |
-| Ballooning programs | A program that grows by 200 MB or 3% of RAM in a minute is caught before it eats the PC. |
-| Processor relief | At sustained 88% processor, background consumers are stepped down and put in Windows efficiency mode. One that keeps saturating drops to the lowest processor and disk priority. |
-| A core kept clear | A background program that will not calm down is kept off the first core, so the program in front always has somewhere to run. |
-| Learning | A program stepped down three times is remembered and stepped down from 70% in future. A program that takes its memory straight back is left alone for 10 minutes. |
-| Focus follows you | The moment you switch to a program, every limit on it is lifted. |
-| Leftover helpers | Crash reporters and tray helpers whose program is closed are ended once they have sat idle for a minute. |
+<table width="100%">
+  <tr valign="top">
+    <th width="260" align="left">Measure</th>
+    <th align="left">What happens</th>
+  </tr>
+  <tr valign="top">
+    <td><strong>Early warning</strong></td>
+    <td>Every tick, the window in front is asked to answer within 150 ms. Slow twice in a row, it gets priority and the background is stepped down, seconds before Windows would call it <em>not responding</em>.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Memory forecast</strong></td>
+    <td>A trend of free memory and commit projects when the PC would run out. Relief starts 75 seconds before that point.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Memory priority</strong></td>
+    <td>Under pressure, background programs get a lower memory priority, so Windows reuses their memory first and the program in front keeps its own.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Careful release</strong></td>
+    <td>While memory is only tight, only programs doing nothing are emptied. A working program would read everything straight back, which is a stutter caused by the cure.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Ballooning programs</strong></td>
+    <td>A program that grows by 200 MB or 3% of RAM in a minute is caught before it eats the PC.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Processor relief</strong></td>
+    <td>At sustained 88% processor, background consumers are stepped down and put in Windows efficiency mode. One that keeps saturating drops to the lowest processor and disk priority.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>A core kept clear</strong></td>
+    <td>A background program that will not calm down is kept off the first core, so the program in front always has somewhere to run.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Learning</strong></td>
+    <td>A program stepped down three times is remembered and stepped down from 70% in future. A program that takes its memory straight back is left alone for 10 minutes.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Focus follows you</strong></td>
+    <td>The moment you switch to a program, every limit on it is lifted.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Leftover helpers</strong></td>
+    <td>Crash reporters and tray helpers whose program is closed are ended once they have sat idle for a minute.</td>
+  </tr>
+</table>
 
-### When something is already wrong
+### When a window stops answering
 
-| Situation | Response |
-| --- | --- |
-| A window stops answering | Diagnosed and helped, never closed. See [How a freeze is handled](#how-a-freeze-is-handled). |
-| The desktop or taskbar freezes | `explorer.exe` is restarted after 20 seconds, so a frozen taskbar does not mean a reboot. |
-| The whole PC stalls | Detected when the guardian itself wakes late. A rescue ladder releases memory, calms the background and repairs the shell. |
-| Memory nearly exhausted | An emergency path below the floor releases hard every few seconds and names the biggest consumers. |
+A window freezes for a reason, and the reason decides what helps. PotatoGuard reads the window thread's state and its wait chain, then acts on what it finds.
+
+<table width="100%">
+  <tr valign="top">
+    <th width="260" align="left">Reason found</th>
+    <th align="left">What PotatoGuard does</th>
+  </tr>
+  <tr valign="top">
+    <td><strong>Waiting for another program</strong></td>
+    <td>Lifts every limit on that other program, and protects both until the hang ends.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Busy working, not stuck</strong></td>
+    <td>Gives it priority and steps down the background from 50% processor.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Waiting for memory or a disk</strong></td>
+    <td>Restores its memory and disk priority, and releases memory from other programs if memory is short.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Deadlocked</strong></td>
+    <td>Nothing outside can help. It is left open and you are told.</td>
+  </tr>
+</table>
+
+In every case the guardian first lifts its own limits on the stuck program, and never empties or throttles it while it is in trouble. After 30 seconds a notification states the reason, and a **Restart** item appears in the tray menu. It does nothing unless you click it, and even then it asks the program to close properly before anything is forced.
+
+### When the whole PC is in trouble
+
+<table width="100%">
+  <tr valign="top">
+    <th width="260" align="left">Situation</th>
+    <th align="left">Response</th>
+  </tr>
+  <tr valign="top">
+    <td><strong>Desktop or taskbar frozen</strong></td>
+    <td><code>explorer.exe</code> is restarted after 20 seconds, so a frozen taskbar does not mean a reboot.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>The PC stalls</strong></td>
+    <td>Detected when the guardian itself wakes late. A rescue ladder releases memory, calms the background and repairs the shell.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Memory nearly exhausted</strong></td>
+    <td>An emergency path releases hard every few seconds and names the biggest consumers.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>The guardian itself fails</strong></td>
+    <td>A heartbeat and a separate watchdog task restart it within minutes.</td>
+  </tr>
+</table>
 
 ### Housekeeping
 
-- Start-up entries you blocked cannot add themselves back, and a new one is reported.
-- A thorough memory release runs after eight idle minutes.
-- Bluetooth is switched off after 30 minutes with nothing connected.
-- You are warned when the system drive is nearly full.
-- A heartbeat and a separate watchdog task restart the guardian if it ever hangs or dies.
+<table width="100%">
+  <tr valign="top">
+    <th width="260" align="left">Area</th>
+    <th align="left">What happens</th>
+  </tr>
+  <tr valign="top">
+    <td><strong>Start-up</strong></td>
+    <td>Entries you blocked cannot add themselves back, and a new one is reported.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Idle time</strong></td>
+    <td>A thorough memory release runs after eight idle minutes.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Bluetooth</strong></td>
+    <td>Switched off after 30 minutes with nothing connected.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Drive space</strong></td>
+    <td>You are warned when the system drive is nearly full.</td>
+  </tr>
+</table>
 
 ### Its own cost
 
-One process scan per tick is shared by every check, every pass is time-bounded,
-and hang checks never block. The guardian runs at low priority and steps up only
-while the PC is in trouble, so it can neither cause a stutter nor be starved
-when it is needed. It only ever shows tray notifications, never a window of its
-own.
-
-## How a freeze is handled
-
-A window stops answering for a reason, and the reason decides what helps.
-PotatoGuard reads the window thread's state and its wait chain, then acts on
-what it finds:
-
-| Reason found | What PotatoGuard does |
-| --- | --- |
-| Waiting for another program | Lifts every limit on that other program, and protects both until the hang ends. |
-| Busy working, not stuck | Gives it priority and steps down the background from 50% processor. |
-| Waiting for memory or a disk | Restores its memory and disk priority, and releases memory from other programs if memory is short. |
-| Deadlocked | Nothing outside can help. It is left open and you are told. |
-
-In every case the guardian first lifts its own limits on the stuck program, and
-never empties or throttles it while it is in trouble. After 30 seconds a
-notification states the reason. After that a **Restart** item appears in the
-tray menu. It does nothing unless you click it, and even then it asks the
-program to close properly before anything is forced.
+One process scan per tick is shared by every check, every pass is time-bounded, and hang checks never block. The guardian runs at low priority and steps up only while the PC is in trouble, so it can neither cause a stutter nor be starved when it is needed. It only ever shows tray notifications, never a window of its own.
 
 ## Rescue on demand
 
-Everything is automatic, but you can ask for immediate relief:
+Everything is automatic, but you can ask for immediate relief in three ways:
 
-- right-click the tray icon and choose **Rescue now**, or
-- open **Start Menu > PotatoGuard Rescue**, or
-- run:
+<table width="100%">
+  <tr valign="top">
+    <th width="260" align="left">From</th>
+    <th align="left">How</th>
+  </tr>
+  <tr valign="top">
+    <td><strong>Tray icon</strong></td>
+    <td>Right-click and choose <strong>Rescue now</strong></td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Start Menu</strong></td>
+    <td>Open <strong>PotatoGuard Rescue</strong></td>
+  </tr>
+  <tr valign="top">
+    <td><strong>PowerShell</strong></td>
+    <td><code>powershell -ExecutionPolicy Bypass -File "$env:ProgramData\PCGuardian\guardian.ps1" -Rescue</code></td>
+  </tr>
+</table>
 
-```powershell
-powershell -ExecutionPolicy Bypass -File "$env:ProgramData\PCGuardian\guardian.ps1" -Rescue
-```
+It releases background memory, calms processor consumers for a few seconds, boosts the program you are using, repairs the desktop if it is frozen, puts every priority back, and tells you what it did. It never restarts the PC.
 
-It releases background memory, calms processor consumers for a few seconds,
-boosts the program you are using, repairs the desktop if it is frozen, puts
-every priority back, and tells you what it did. It never restarts the PC.
+## Settings
 
-## Make it yours
+Plain text files, one entry per line, re-read every 10 minutes. No restart is needed. All of them are in `%ProgramData%\PCGuardian` unless stated.
 
-All of these are plain text files, one entry per line, re-read every 10
-minutes. No restart is needed.
-
-| File | Purpose |
-| --- | --- |
-| `%ProgramData%\PCGuardian\protected.txt` | Programs that are never touched (a build, a recording, a call). Names without `.exe`. |
-| `%ProgramData%\PCGuardian\idle-helpers.txt` | Extra helpers to close. `helper = program, program` closes it while none of those programs is open. `helper` alone closes it whenever it sits idle. |
-| `%ProgramData%\PCGuardian\blocked-autostart.txt` | Start-up entries to keep out. Wildcards allowed. |
-| `%ProgramData%\PCGuardian\learned-hogs.txt` | What it has learned. Delete the file to forget. |
-| `%ProgramFiles%\PCGuardian\keep-services.txt` | Services the admin part must leave running. |
+<table width="100%">
+  <tr valign="top">
+    <th width="260" align="left">File</th>
+    <th align="left">Purpose</th>
+  </tr>
+  <tr valign="top">
+    <td><code>protected.txt</code></td>
+    <td>Programs that are never touched: a build, a recording, a call. Names without <code>.exe</code>.</td>
+  </tr>
+  <tr valign="top">
+    <td><code>idle-helpers.txt</code></td>
+    <td>Extra helpers to close. <code>helper = program, program</code> closes it while none of those programs is open. <code>helper</code> alone closes it whenever it sits idle.</td>
+  </tr>
+  <tr valign="top">
+    <td><code>blocked-autostart.txt</code></td>
+    <td>Start-up entries to keep out. Wildcards allowed.</td>
+  </tr>
+  <tr valign="top">
+    <td><code>learned-hogs.txt</code></td>
+    <td>What it has learned. Delete the file to forget.</td>
+  </tr>
+  <tr valign="top">
+    <td><code>keep-services.txt</code></td>
+    <td>Services the admin part must leave running. This one is in <code>%ProgramFiles%\PCGuardian</code>.</td>
+  </tr>
+</table>
 
 ## Logs
 
-| File | Contents |
-| --- | --- |
-| `%ProgramData%\PCGuardian\guardian.log` | Every action, in plain sentences. |
-| `%ProgramData%\PCGuardian\recovery.log` | Stalls, hangs and rescues, one JSON object per line. |
-| `%ProgramFiles%\PCGuardian\admin.log` | What the admin part changed. |
+Each file is capped at 200 KB. The first two open from the tray menu.
 
-Each file is capped at 200 KB. Both logs open from the tray menu.
+<table width="100%">
+  <tr valign="top">
+    <th width="260" align="left">File</th>
+    <th align="left">Contents</th>
+  </tr>
+  <tr valign="top">
+    <td><code>guardian.log</code></td>
+    <td>Every action, in plain sentences. In <code>%ProgramData%\PCGuardian</code>.</td>
+  </tr>
+  <tr valign="top">
+    <td><code>recovery.log</code></td>
+    <td>Stalls, hangs and rescues, one JSON object per line. In <code>%ProgramData%\PCGuardian</code>.</td>
+  </tr>
+  <tr valign="top">
+    <td><code>admin.log</code></td>
+    <td>What the admin part changed. In <code>%ProgramFiles%\PCGuardian</code>.</td>
+  </tr>
+</table>
 
 ## The admin part
 
-Optional. It runs as SYSTEM at start-up and every 3 hours, and re-applies
-whatever Windows turns back on.
+Optional. It runs as SYSTEM at start-up and every 3 hours, and re-applies whatever Windows turns back on.
 
-- Stops and disables Microsoft services most people never use: telemetry, error
-  reporting, diagnostics, Xbox, Insider, retail demo, maps, wallet, mixed
-  reality, device setup, sensors, imaging, the search indexer and SysMain. The
-  full list is at the top of `src\guardian-admin.ps1`.
-- Disables the telemetry and error-reporting scheduled tasks.
-- Turns Widgets and telemetry off by policy.
-- Sets the foreground time-slice preference so the window in front keeps its
-  share when a background job is busy.
-- Pauses Windows Update and re-applies the pause if Windows lifts it.
-- Refreshes Microsoft Defender definitions once a day while updates are paused.
+<table width="100%">
+  <tr valign="top">
+    <th width="260" align="left">Area</th>
+    <th align="left">Change</th>
+  </tr>
+  <tr valign="top">
+    <td><strong>Services</strong></td>
+    <td>Stops and disables Microsoft services most people never use: telemetry, error reporting, diagnostics, Xbox, Insider, retail demo, maps, wallet, mixed reality, device setup, sensors, imaging, the search indexer and SysMain. The full list is at the top of <code>src\guardian-admin.ps1</code>.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Scheduled tasks</strong></td>
+    <td>Disables the telemetry and error-reporting tasks.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Policies</strong></td>
+    <td>Turns Widgets and telemetry off, and sets the foreground time-slice preference so the window in front keeps its share.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Windows Update</strong></td>
+    <td>Paused, and paused again if Windows lifts it. Defender definitions are still refreshed once a day.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Never touched</strong></td>
+    <td>Networking, Wi-Fi, hotspot, Defender, audio and certificate services. The update services themselves stay enabled, so the Microsoft Store keeps working.</td>
+  </tr>
+</table>
 
-It never touches networking, Wi-Fi, hotspot, Defender, audio or certificate
-services, and it does not disable the update services themselves, so the
-Microsoft Store keeps working.
-
-> **Pausing Windows Update means no security patches arrive.** Install with
-> `-NoUpdatePause` if you want updates.
+> [!WARNING]
+> Pausing Windows Update means no security patches arrive. Install with `-NoUpdatePause` if you want updates.
 
 See exactly what it changed, with the state before and now:
 
@@ -214,61 +356,75 @@ See exactly what it changed, with the state before and now:
 
 ## Uninstall
 
-The setup keeps a readable copy of every script, so this works long after the
-download is gone:
+The setup keeps a readable copy of every script, so this works long after the download is gone:
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\PotatoGuard\setup\uninstall.ps1"
 ```
 
-Every service, task and setting goes back to what it was, from the record kept
-when PotatoGuard first ran.
+Every service, task and setting goes back to what it was, from the record kept when PotatoGuard first ran.
 
 ## Antivirus and SmartScreen
 
-The setup is unsigned. Nothing in it is packed, encrypted or obfuscated: the
-scripts are embedded as plain text, the same files as in this repository, and
-are unpacked to `%LOCALAPPDATA%\PotatoGuard\setup`.
+The setup is unsigned. Nothing in it is packed, encrypted or obfuscated: the scripts are embedded as plain text, the same files as in this repository, and are unpacked to `%LOCALAPPDATA%\PotatoGuard\setup`.
 
-- SmartScreen may ask the first time, because the file is new and unsigned.
-  Choose **More info > Run anyway**.
-- If an antivirus quarantines it, that is a false positive. Report the file to
-  the vendor, or build it yourself with `tools\make-installer.ps1`.
-- Only a code-signing certificate removes the warning for everyone.
+<table width="100%">
+  <tr valign="top">
+    <th width="260" align="left">If you see</th>
+    <th align="left">What to do</th>
+  </tr>
+  <tr valign="top">
+    <td><strong>Windows protected your PC</strong></td>
+    <td>Choose <strong>More info</strong>, then <strong>Run anyway</strong>. SmartScreen asks because the file is new and unsigned.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>An antivirus quarantine</strong></td>
+    <td>It is a false positive. Report the file to the vendor, or build it yourself with <code>tools\make-installer.ps1</code>.</td>
+  </tr>
+</table>
 
-## Repository layout
+Only a code-signing certificate removes the warning for everyone.
 
-| Folder | Holds |
-| --- | --- |
-| `src\` | What runs on the PC: the guardian, the admin part, the watchdog and their launchers |
-| `install\` | `install.ps1`, `install-admin.ps1`, `uninstall.ps1` |
-| `tools\` | `make-installer.ps1`, `make-icon.ps1`, `selftest.ps1` |
-| `assets\` | The icon and the picture |
-| `docs\` | [SPEC.md](docs/SPEC.md): requirements, safety rules, performance budget and traceability |
+## For developers
 
-Changes are listed in [CHANGELOG.md](CHANGELOG.md).
+<table width="100%">
+  <tr valign="top">
+    <th width="260" align="left">Folder</th>
+    <th align="left">Holds</th>
+  </tr>
+  <tr valign="top">
+    <td><code>src\</code></td>
+    <td>What runs on the PC: the guardian, the admin part, the watchdog and their launchers</td>
+  </tr>
+  <tr valign="top">
+    <td><code>install\</code></td>
+    <td><code>install.ps1</code>, <code>install-admin.ps1</code>, <code>uninstall.ps1</code></td>
+  </tr>
+  <tr valign="top">
+    <td><code>tools\</code></td>
+    <td><code>make-installer.ps1</code>, <code>make-icon.ps1</code>, <code>selftest.ps1</code></td>
+  </tr>
+  <tr valign="top">
+    <td><code>assets\</code></td>
+    <td>The icon and the picture</td>
+  </tr>
+  <tr valign="top">
+    <td><code>docs\</code></td>
+    <td><a href="docs/SPEC.md">SPEC.md</a>: requirements, safety rules, performance budget and traceability</td>
+  </tr>
+</table>
 
-## Building and testing
-
-Build the setup program with the C# compiler that ships with Windows:
+Build the setup program with the C# compiler that ships with Windows. The result is `dist\PotatoGuard-Setup.exe`.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\make-installer.ps1
 ```
 
-The result is `dist\PotatoGuard-Setup.exe`. Redraw the icon with
-`tools\make-icon.ps1`.
-
-Run the self-test:
+Run the self-test. It re-runs the tray **Restart** path against its own probe windows, prints one PASS or FAIL line per check, and exits 0 or 1.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\selftest.ps1
 ```
-
-It re-runs the tray **Restart** path against its own probe windows: one that is
-blocked for good, and one that answers a normal close request and must be
-allowed to close by itself. It prints one PASS or FAIL line per check and exits
-0 or 1.
 
 ## License
 
