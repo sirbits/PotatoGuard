@@ -19,22 +19,24 @@
 #   It is still an unsigned binary: SmartScreen can ask for confirmation, and
 #   signing it with a real certificate is the only way to remove that.
 param(
-    [string]$Version = '1.0.0',
-    [string]$OutDir = (Join-Path $PSScriptRoot 'dist')
+    [string]$Version = '1.1.0',
+    [string]$OutDir = (Join-Path (Split-Path $PSScriptRoot -Parent) 'dist')
 )
 
 $ErrorActionPreference = 'Stop'
-$here = $PSScriptRoot
+$here = Split-Path $PSScriptRoot -Parent      # the repository root
 $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
 if (-not (Test-Path $csc)) { $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe' }
 if (-not (Test-Path $csc)) { throw 'The .NET Framework C# compiler (csc.exe) was not found; it ships with Windows 10 and 11.' }
-if (-not (Test-Path (Join-Path $here 'potatoguard.png'))) { throw 'potatoguard.png is missing; run make-icon.ps1 first.' }
+if (-not (Test-Path (Join-Path $here 'assets\potatoguard.png'))) { throw 'assets\potatoguard.png is missing; run tools\make-icon.ps1 first.' }
 
+# Repository paths. The setup package itself is flat: every file is unpacked
+# side by side under its own name, which is where install.ps1 looks first.
 $payload = @(
-    'install.ps1', 'install-admin.ps1', 'uninstall.ps1',
-    'guardian.ps1', 'guardian-admin.ps1',
-    'start.vbs', 'rescue.vbs', 'watchdog.ps1', 'watchdog.vbs',
-    'potatoguard.ico', 'potatoguard.png', 'README.md', 'CHANGELOG.md', 'SPEC.md', 'LICENSE'
+    'install\install.ps1', 'install\install-admin.ps1', 'install\uninstall.ps1',
+    'src\guardian.ps1', 'src\guardian-admin.ps1',
+    'src\start.vbs', 'src\rescue.vbs', 'src\watchdog.ps1', 'src\watchdog.vbs',
+    'assets\potatoguard.ico', 'assets\potatoguard.png', 'README.md', 'CHANGELOG.md', 'docs\SPEC.md', 'LICENSE'
 )
 $textExt = @('.ps1', '.vbs', '.md', '.txt', '.lic')
 $textNames = @(); $textBody = @()
@@ -43,7 +45,8 @@ $count = 0
 
 foreach ($f in $payload) {
     $p = Join-Path $here $f
-    if (-not (Test-Path $p)) { "skipping missing $f"; continue }
+    if (-not (Test-Path $p)) { throw "$f is missing: the setup would be incomplete" }
+    $f = Split-Path $f -Leaf
     $count++
     $ext = [System.IO.Path]::GetExtension($f).ToLowerInvariant()
     if ($textExt -contains $ext) {
@@ -282,7 +285,7 @@ class SetupForm : Form
     string _step = "Ready to install";
     int _code;
 
-    const int W = 430, H = 150, Pad = 20;
+    const int W = 360, H = 150, Pad = 20;
 
     public SetupForm(string dir, string extra)
     {
@@ -489,7 +492,7 @@ Set-Content -LiteralPath $csPath -Value $cs -Encoding UTF8
 
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $exe = Join-Path $OutDir 'PotatoGuard-Setup.exe'
-$icon = Join-Path $here 'potatoguard.ico'
+$icon = Join-Path $here 'assets\potatoguard.ico'
 
 & $csc /nologo /target:winexe /optimize+ /platform:anycpu "/win32icon:$icon" "/out:$exe" $csPath
 if ($LASTEXITCODE -ne 0) { throw "csc failed with exit code $LASTEXITCODE" }

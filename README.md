@@ -1,6 +1,6 @@
 # PotatoGuard
 
-**A self-healing bodyguard for slow Windows PCs. Version 1.0.0.**
+**A self-healing bodyguard for slow Windows PCs. Version 1.1.0.**
 
 It predicts memory and processor pressure before the PC stalls, and it rescues a PC that has already stalled, so you never have to restart it. Pure PowerShell, nothing to compile, no background service of its own.
 
@@ -11,13 +11,17 @@ Works on Windows 10 and 11 (Home or Pro) with the PowerShell that ships with Win
 **Live guardian** (runs as you, never needs administrator rights)
 
 - **Acts in seconds, not minutes.** Reacts at 88% processor, 90% commit or 600 MB free, with an emergency path below 350 MB free that trims hard every 4 seconds.
-- **One scan per tick.** Every check shares a single process list, and the guardian runs itself at BelowNormal priority with a small working set, so the guard never becomes the lag.
+- **One scan per tick.** Every check shares a single process list, and the guardian runs itself at BelowNormal priority with a small working set, so the guard never becomes the lag. It steps up only while the PC is in trouble, so it cannot be starved when it is needed.
 - **Releases memory** held by background programs before it runs out, biggest first, never touching the program you are using or any part of it.
 - **Learns which programs take their memory straight back** and leaves them alone for 10 minutes, with a 20-second cooldown per program so trimming itself never causes hard-fault stutter.
 - **Lowers the priority of background processor hogs** and puts them in Windows efficiency mode (EcoQoS, low-power cores). A program that *keeps* saturating after that is dropped to the lowest CPU and disk priority and kept in efficiency mode. All of it is undone when the load passes.
 - **Raises the program in front** above the others and keeps it out of efficiency mode.
 - **Throttles a background program** that keeps a core busy for four minutes.
-- **Rescues a frozen window** with priority, normal scheduling and memory within 8 seconds, and tells you if it has not recovered after 30 seconds.
+- **Sees a freeze coming.** The window in front is asked to answer every tick; slow twice in a row, it gets relief seconds before Windows calls it "not responding".
+- **Rescues a frozen window without closing it.** It finds out why the window stopped answering (waiting for another program, busy, waiting for disk or memory, deadlocked) and removes what stands in its way, including its own limits. The reason is in the notice, and a *Restart* item appears in the tray menu for you to click only if you choose to.
+- **Protects your memory instead of emptying it.** Under pressure, background programs get a lower memory priority so Windows reuses theirs first; only programs doing nothing are emptied while memory is merely tight.
+- **Keeps a core clear** for the program in front when a background program will not calm down, and remembers repeat offenders so they are stepped down earlier next time.
+- **Lifts every limit the moment you switch to a program.**
 - **Detects a system stall** by noticing the guardian woke up late, then trims immediately.
 - **Predicts the freeze:** a least-squares trend of free memory and commit projects when the PC would run out and starts relief 75 seconds before that point.
 - **Catches a ballooning program** that grows by 200 MB or 3% of RAM in a minute, before it eats the PC.
@@ -25,7 +29,7 @@ Works on Windows 10 and 11 (Home or Pro) with the PowerShell that ships with Win
 - **Escalates a rescue ladder** on critical pressure, persistent emergency and stalls: hard release, background calm, shell rescue, and a notice naming the biggest consumers.
 - **Watches itself:** it writes a heartbeat, and a separate watchdog task restarts it within minutes if it ever hangs or dies.
 - **Keeps a recovery journal** in `%ProgramData%\PCGuardian\recovery.log` (JSON lines), so every stall and rescue can be traced.
-- **Sits in the notification area** from logon, under its own hand-drawn mark (`potatoguard.ico`, rebuilt by `make-icon.ps1`), with free memory and commit in its tooltip; right-click for *Rescue now*, the log and the recovery journal.
+- **Sits in the notification area** from logon, under its own hand-drawn mark (`potatoguard.ico`, rebuilt by `tools\make-icon.ps1`), with free memory and commit in its tooltip; right-click for *Rescue now*, the log and the recovery journal.
 - **Stays out of the way:** hang detection asks the window directly (`IsHungAppWindow`) instead of blocking, and every trim pass is time-bounded, so the guardian can never freeze the PC it is guarding.
 - Keeps start-up entries you blocked from adding themselves back, and tells you when a new one appears.
 - Does a thorough memory release after eight idle minutes.
@@ -36,7 +40,7 @@ It never ends a program you are using.
 
 **Admin part** (optional, runs as SYSTEM at start-up and every 3 hours)
 
-- Stops and disables Microsoft services most people never use: telemetry, error reporting, diagnostic policy hosts, Xbox, Insider, retail demo, maps, wallet, mixed reality, device setup, sensors, imaging, the search indexer and SysMain. The full list is at the top of `guardian-admin.ps1`.
+- Stops and disables Microsoft services most people never use: telemetry, error reporting, diagnostic policy hosts, Xbox, Insider, retail demo, maps, wallet, mixed reality, device setup, sensors, imaging, the search indexer and SysMain. The full list is at the top of `src\guardian-admin.ps1`.
 - Disables the telemetry and error-reporting scheduled tasks that eat the processor.
 - Turns Widgets off and telemetry off.
 - Sets `Win32PrioritySeparation` to the classic "Programs" value so the window in front keeps its time slices when a background job is busy.
@@ -65,7 +69,7 @@ runs exactly these files. Unzip the release and run, in a normal PowerShell
 window inside the folder:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File install.ps1
+powershell -ExecutionPolicy Bypass -File install\install.ps1
 ```
 
 | Option | Effect |
@@ -89,8 +93,18 @@ It releases background memory, calms processor hogs for a few seconds, boosts th
 
 ## Spec and changelog
 
-- [SPEC.md](SPEC.md) — the requirements, safety rules, performance budget and traceability this code is built against.
+- [docs/SPEC.md](docs/SPEC.md): the requirements, safety rules, performance budget and traceability this code is built against.
 - [CHANGELOG.md](CHANGELOG.md).
+
+## Repository layout
+
+| Folder | Holds |
+| --- | --- |
+| `src\` | what runs on the PC: the guardian, the admin part, the watchdog and their launchers |
+| `install\` | `install.ps1`, `install-admin.ps1`, `uninstall.ps1` |
+| `tools\` | `make-installer.ps1`, `make-icon.ps1`, `selftest.ps1` |
+| `assets\` | the icon and the picture |
+| `docs\` | the specification |
 
 ## See what it changed
 
@@ -103,12 +117,14 @@ Each service, task and setting is shown with its state now and what it was befor
 ## Make it yours
 
 - **Keep a service running:** put its name on its own line in `%ProgramFiles%\PCGuardian\keep-services.txt`, then set it back to Manual or Automatic in Services.
+- **Never touch a program** (a build, a recording, a call): put its name, without `.exe`, on its own line in `%ProgramData%\PCGuardian\protected.txt`.
+- **Forget what it learned:** delete `%ProgramData%\PCGuardian\learned-hogs.txt`.
 - **Block a start-up program:** put its name (wildcards allowed) on its own line in `%ProgramData%\PCGuardian\blocked-autostart.txt`.
 - **Logs:** `%ProgramData%\PCGuardian\guardian.log`, `%ProgramData%\PCGuardian\recovery.log` and `%ProgramFiles%\PCGuardian\admin.log`.
 
 ## Self-test (from the repository)
 
-`selftest.ps1` re-runs the tray "Restart (not responding)" path on demand, in
+`tools\selftest.ps1` re-runs the tray "Restart (not responding)" path on demand, in
 two cases. First a window whose UI thread is blocked for good: the click must
 replace it and record that in the log and recovery journal. Then a window that
 reports as not responding but answers a normal close request: the click must let
@@ -116,7 +132,7 @@ it close on its own and must not start a second copy. It only ever touches its
 own probe processes, and it is not part of the guardian loop or of the installed
 payload.
 
-    powershell -NoProfile -ExecutionPolicy Bypass -File selftest.ps1
+    powershell -NoProfile -ExecutionPolicy Bypass -File tools\selftest.ps1
 
 It prints one PASS/FAIL line per check and exits 0 or 1.
 
@@ -143,7 +159,7 @@ builds it.
   unsigned: choose **More info -> Run anyway**.
 - If another antivirus quarantines it, that is a false positive. Report the file
   to the vendor, or rebuild it yourself from this repository with
-  `make-installer.ps1`.
+  `tools\make-installer.ps1`.
 - Only a real code-signing certificate removes the warning for everyone; that is
   a purchase, not a code change.
 

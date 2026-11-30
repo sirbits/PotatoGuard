@@ -9,7 +9,7 @@
 #   powershell -NoProfile -ExecutionPolicy Bypass -File make-icon.ps1
 #   ... -File make-icon.ps1 -Variant badge -Preview C:\Temp\pg-icon
 param(
-    [string]$Out = (Join-Path $PSScriptRoot 'potatoguard.ico'),
+    [string]$Out = (Join-Path (Split-Path $PSScriptRoot -Parent) 'assets\potatoguard.ico'),
     [string]$Preview = '',
     [ValidateSet('plain', 'badge')]
     [string]$Variant = 'badge'

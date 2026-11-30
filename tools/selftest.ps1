@@ -90,8 +90,8 @@ function Read-Records($path) {
     if (Test-Path $path) { return (Get-Content $path -Raw) } else { return '' }
 }
 
-$root = $PSScriptRoot
-$guardian = Join-Path $root 'guardian.ps1'
+$root = Split-Path $PSScriptRoot -Parent
+$guardian = Join-Path $root 'src\guardian.ps1'
 $temp = [System.IO.Path]::GetTempPath().TrimEnd('\')
 $probeForced = 'pgselftestprobe'
 $probePolite = 'pgselftestpolite'

@@ -1,6 +1,60 @@
 # Changelog
 
-## 1.0.0 — 2026-11-29
+## 1.1.0 - 2026-11-30
+
+Prevention first, and a rescue that closes nothing.
+
+### Before a freeze
+
+- **Early warning.** Every tick the window in front is asked to answer within
+  150 ms. Slow twice in a row, it gets priority and the background is stepped
+  down at once, seconds before Windows would call it "not responding".
+- **Memory priority instead of emptying.** Under pressure, background programs
+  get a lower memory priority, so Windows reuses their memory first and the
+  program in front keeps its own. Nothing has to be read back from disk.
+- **Only idle programs are emptied while memory is merely tight.** A working
+  program read everything straight back, which was a stutter caused by the
+  cure. Critical and emergency passes still take everything they can.
+- **A growing program is left alone while there is room for it.**
+- **A core kept clear.** A background program that keeps saturating is kept off
+  the first core (on PCs with 3 or more), so the program in front always has
+  somewhere to run.
+- **Learns repeat offenders.** A program stepped down three times is remembered
+  in `learned-hogs.txt` and stepped down from 70% processor instead of 88%.
+- **Switching to a program lifts every limit on it at once.** A program stepped
+  down in the background used to stay slow after it came to the front.
+
+### Frozen programs
+
+- **The rescue finds the reason.** Using Windows' wait-chain information, a
+  stuck window is classed as waiting for another program, busy, waiting for
+  disk or memory, or deadlocked, and the log and the notice say which.
+- **It removes what is in the way.** The guardian's own limits on the stuck
+  program are lifted, and so are the limits on the program it is waiting for.
+  Neither is emptied or stepped down while the hang lasts.
+- **Memory is released only when memory is the problem**, and never from the
+  stuck program itself.
+- **Acts on the second sighting** (about 4 s) instead of after 8 s.
+- Still true: nothing is ever closed without your click.
+
+### The guardian itself
+
+- **Cannot be starved.** It ran at BelowNormal and woke seconds late at 100%
+  processor, exactly when it was needed. It now steps up while the PC is in
+  trouble and back down afterwards.
+- **`protected.txt`:** programs you never want touched, one name per line.
+- **Fixed:** a stale processor sample could mark a light program as a hog.
+- **Fixed:** process handles from each scan were left for the collector.
+- Spared-program checks are a single hash lookup.
+
+### Repository
+
+- Sources in `src\`, install scripts in `install\`, build and test tools in
+  `tools\`, artwork in `assets\`, the specification in `docs\`.
+- The setup window is narrower (360 px).
+- The build stops if a payload file is missing, instead of skipping it.
+
+## 1.0.0 - 2026-11-29
 
 First public release. One version, one download, everything in it.
 

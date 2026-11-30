@@ -9,7 +9,10 @@ $script = Join-Path $dir 'guardian-admin.ps1'
 $marker = Join-Path $dir 'no-update-pause'
 
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
-Copy-Item (Join-Path $PSScriptRoot 'guardian-admin.ps1') $script -Force
+# Beside this script in the setup package, in src\ in the repository.
+$source = Join-Path $PSScriptRoot 'guardian-admin.ps1'
+if (-not (Test-Path $source)) { $source = Join-Path $PSScriptRoot '..\src\guardian-admin.ps1' }
+Copy-Item $source $script -Force
 if ($NoUpdatePause) { Set-Content -Path $marker -Value 'Windows Update is left alone.' }
 elseif (Test-Path $marker) { Remove-Item -LiteralPath $marker -Force }
 

@@ -22,12 +22,18 @@ Disable-ScheduledTask -TaskName 'PC Guardian Watchdog' -ErrorAction SilentlyCont
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 # The setup EXE reads these markers to drive its progress bar.
 '>> [1/5] Copying the guardian files'
-Copy-Item (Join-Path $here 'guardian.ps1') $dir -Force
-Copy-Item (Join-Path $here 'start.vbs') $dir -Force
-Copy-Item (Join-Path $here 'rescue.vbs') $dir -Force
-Copy-Item (Join-Path $here 'watchdog.ps1') $dir -Force
-Copy-Item (Join-Path $here 'watchdog.vbs') $dir -Force
-Copy-Item (Join-Path $here 'potatoguard.ico') $dir -Force
+# The setup package is flat (everything beside this script); the repository
+# keeps the same files in src\ and assets\. Either works.
+function Src($name) {
+    foreach ($d in $here, (Join-Path $here '..\src'), (Join-Path $here '..\assets')) {
+        $p = Join-Path $d $name
+        if (Test-Path $p) { return $p }
+    }
+    throw "$name is missing from the package"
+}
+foreach ($f in 'guardian.ps1', 'start.vbs', 'rescue.vbs', 'watchdog.ps1', 'watchdog.vbs', 'potatoguard.ico') {
+    Copy-Item (Src $f) $dir -Force
+}
 
 # stop a copy that is already running, so the new one takes over
 Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |

@@ -1,6 +1,6 @@
-# PotatoGuard — Specification
+# PotatoGuard - Specification
 
-**Version:** 1.0.0
+**Version:** 1.1.0
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -20,7 +20,7 @@ requirement is checked.
 2. Memory and processor pressure are relieved **before** the PC stalls, not
    after.
 3. If the PC does stall, PotatoGuard recovers it automatically: priority,
-   memory, scheduling and — when needed — the Windows shell.
+   memory, scheduling and - when needed - the Windows shell.
 4. The user never has to restart the computer to clear lag.
 5. PotatoGuard itself is never the cause of a stutter.
 
@@ -59,44 +59,44 @@ requirement is checked.
 
 ## 5. Functional requirements
 
-### FR-1 — Always-on guardian
+### FR-1 - Always-on guardian
 The guardian runs at every sign-in, single instance, with no console window,
 and is restarted by the scheduler if it exits.
 **Acceptance:** scheduled task exists at logon with restart-on-failure; a second
 launch exits without disturbing the first.
 
-### FR-2 — Predictive memory forecast
+### FR-2 - Predictive memory forecast
 The guardian keeps a least-squares trend of free memory and commit over the
 last 60 s and predicts the seconds until each hits its emergency floor.
 **Acceptance:** with a steadily falling series the predicted horizon is within
-±20% of the true time to floor; when flat, the horizon is unbounded.
+Â±20% of the true time to floor; when flat, the horizon is unbounded.
 
-### FR-3 — Adaptive pressure classes
+### FR-3 - Adaptive pressure classes
 A commit percentage on its own is not pressure: Windows runs at 80-85% commit
 in normal use while plenty of memory is free. Commit only raises a class when
-free memory is also below 1.6 × the tight floor.
+free memory is also below 1.6 Ã— the tight floor.
 
 
 Pressure is classified as emergency / critical / tight / normal using both
 absolute MB floors and commit percentage, scaled to installed RAM.
-**Acceptance:** on 8 GB, classes trigger at ≈250 MB / 450 MB / 800 MB free;
+**Acceptance:** on 8 GB, classes trigger at â‰ˆ250 MB / 450 MB / 800 MB free;
 on 16 GB the MB floors scale up while commit thresholds stay fixed.
 
-### FR-4 — Background memory reclamation
+### FR-4 - Background memory reclamation
 Background programs are trimmed largest-first, never the foreground program,
 never protected system processes, with a per-program cooldown, a pass cap and
 learning (a program that reclaims its memory is skipped for 10 minutes).
-**Acceptance:** no program trimmed twice within the cooldown; ≤48 programs per
+**Acceptance:** no program trimmed twice within the cooldown; â‰¤48 programs per
 pass; protected names and the foreground never trimmed.
 
-### FR-5 — Ballooning process detection
+### FR-5 - Ballooning process detection
 A process growing by at least max(200 MB, 3% of RAM) in 60 s is named in the
 journal and trimmed immediately, even before overall pressure is critical.
 **Acceptance:** growth is detected from two samples 60 s apart; the journal
 records the program, growth in MB and the action.
 
-### FR-6 — Processor relief
-At sustained ≥88% CPU, background consumers are stepped to BelowNormal and put
+### FR-6 - Processor relief
+At sustained â‰¥88% CPU, background consumers are stepped to BelowNormal and put
 in Windows efficiency mode (EcoQoS). A consumer that is still saturating on a
 later pass is dropped to Idle priority, kept in efficiency mode, and given the
 lowest disk priority (`ProcessIoPriority`). All of it is restored when the load
@@ -104,20 +104,33 @@ passes or the program exits.
 **Acceptance:** foreground never lowered; background mode only after a repeat
 offence; every change recorded and reversible.
 
-### FR-7 — Foreground protection
+### FR-7 - Foreground protection
 The foreground program is raised above the others when CPU is busy and is
 always removed from efficiency mode.
-**Acceptance:** foreground priority ≥ AboveNormal under load, restored when
+**Acceptance:** foreground priority â‰¥ AboveNormal under load, restored when
 calm or when focus changes.
 
-### FR-8 — Runaway throttling
-A background program holding ≥ half a core for 4 consecutive minutes is
+### FR-8 - Runaway throttling
+A background program holding â‰¥ half a core for 4 consecutive minutes is
 dropped to lowest priority + efficiency mode until it calms.
 **Acceptance:** restored when its use falls below 15 s/minute.
 
-### FR-9 — Hung window rescue
-A window that stops responding gets priority, normal scheduling and memory
-within 8 s; the user is told after 30 s and the program is then **left alone**.
+### FR-9 - Hung window rescue
+A window that stops responding is diagnosed on its second sighting (about
+4 s): the guardian reads its window thread's state and its wait chain and
+classes the hang as *waiting for another program*, *busy*, *waiting for memory
+or a disk*, *deadlocked* or *not visible from outside*. It then removes what
+stands in the way and nothing else:
+
+- its own limits on the stuck program, and on the program it waits for, are
+  lifted, and neither is trimmed or throttled while the hang lasts;
+- the stuck program gets priority, normal memory and disk priority, and is
+  taken out of efficiency mode;
+- background programs are calmed from 50% processor when it is busy;
+- memory is released from other programs only when free memory is below the
+  tight floor.
+
+The user is told the reason after 30 s and the program is then **left alone**.
 
 - **No program is ever closed automatically**, not even Task Manager: ending any
   program can lose unsaved work, and a rescued-but-restarted program is a
@@ -132,18 +145,19 @@ within 8 s; the user is told after 30 s and the program is then **left alone**.
 Windows draws a **Ghost** placeholder window, owned by `dwm.exe`, in place of
 any program that stops responding. Those windows are not hung programs: they
 are ignored, and `dwm` itself is never reported as hung or restarted.
-**Acceptance:** `dwm` never appears in the log as not responding; a hung
-`Taskmgr` is restarted once per hang with one instance left afterwards; the
-restart is journalled as `hang-restart` (or `hang-blocked` when refused).
+**Acceptance:** `dwm` never appears in the log as not responding; no program is
+closed without a click; a thread blocked on a mutex held by another process is
+reported as waiting for that process; every hang is journalled as `hang` with
+its reason, and a clicked restart as `hang-restart` (or `hang-blocked`).
 
-### FR-10 — Shell self-heal
+### FR-10 - Shell self-heal
 If `explorer.exe` stops responding for 20 s, the shell is restarted so the
 taskbar and desktop recover without a reboot. If the shell is missing entirely,
 a rescue pass starts it.
 **Acceptance:** restart happens once per hang; a notice and journal entry are
 written; the shell returns within 10 s.
 
-### FR-11 — Stall detection and rescue ladder
+### FR-11 - Stall detection and rescue ladder
 A wake-up more than 6 s later than scheduled means the PC stalled. The guardian
 then runs rescue levels:
 - **L1** (tight/forecast): trim + calm + foreground boost.
@@ -155,65 +169,65 @@ then runs rescue levels:
 **Acceptance:** level never decreases without 10 calm minutes; every escalation
 is journaled with free/commit and top consumers.
 
-### FR-12 — One-shot rescue
-`guardian.ps1 -Rescue` (via `rescue.vbs`) performs immediate relief — deep trim,
-CPU calms, foreground boost, hung-window and shell rescue — then reports what it
+### FR-12 - One-shot rescue
+`guardian.ps1 -Rescue` (via `rescue.vbs`) performs immediate relief - deep trim,
+CPU calms, foreground boost, hung-window and shell rescue - then reports what it
 did in a notification and exits. It works whether or not the guardian is
 already running.
 **Acceptance:** completes in under 10 s, reports freed MB and programs calmed,
 never runs forever, uses its own single-instance lock.
 
-### FR-13 — Recovery journal
+### FR-13 - Recovery journal
 Every prediction event, rescue, shell restart and throttling action is appended
 to a machine-readable, size-bounded journal.
 **Acceptance:** one JSON object per line with timestamp, kind, free MB, commit %
 and offenders; the file is trimmed when it exceeds 200 KB.
 
-### FR-14 — Heartbeat and external watchdog
+### FR-14 - Heartbeat and external watchdog
 The guardian writes a heartbeat at least every 15 s. A separate scheduled task
 checks it every 10 minutes and restarts the guardian when it is more than 3
 minutes stale, at most once per 10 minutes.
 **Acceptance:** killing the guardian is followed by an automatic restart; a
 healthy guardian is never restarted.
 
-### FR-15 — Idle reclamation
-After 8 idle minutes with commit ≥55%, one thorough release runs.
+### FR-15 - Idle reclamation
+After 8 idle minutes with commit â‰¥55%, one thorough release runs.
 **Acceptance:** at most once per absence; reset when input resumes.
 
-### FR-16 — Start-up guard
+### FR-16 - Start-up guard
 Start-up entries the user blocked cannot re-add themselves; new entries are
 reported.
 **Acceptance:** blocked name removed each pass; new name produces one notice.
 
-### FR-17 — Disk guard
+### FR-17 - Disk guard
 Free space below 6 GB on the system drive produces a notice at most every 30
 minutes.
 **Acceptance:** one notice per 30 minutes while low.
 
-### FR-18 — Bluetooth idle-off
+### FR-18 - Bluetooth idle-off
 Bluetooth is switched off after 30 minutes with no connected device. The
 query runs only after a minute of idleness and when the PC is not under
 pressure, because the WinRT radio call can block for seconds.
 **Acceptance:** no action when a device is connected, a radio is absent, the
 user is active, or memory/CPU pressure is high.
 
-### FR-19 — Adaptive pacing
+### FR-19 - Adaptive pacing
 Tick interval: 1 s emergency, 2 s critical/forecast, 5 s tight, 10 s normal,
-20 s while idle ≥5 minutes.
+20 s while idle â‰¥5 minutes.
 **Acceptance:** measured intervals match the class within one tick.
 
-### FR-20 — Low self-cost
+### FR-20 - Low self-cost
 One process enumeration per tick shared by all checks; the guardian runs at
 BelowNormal, trims its own working set every 5 minutes, and bounds its maps.
-**Acceptance:** performance budget PB-1…PB-5 below.
+**Acceptance:** performance budget PB-1â€¦PB-5 below.
 
-### FR-21 — Reversible administration
+### FR-21 - Reversible administration
 `guardian-admin.ps1` records every service, task and registry value before
 changing it; `-List` is read-only; `-Undo` restores everything.
 **Acceptance:** `-List` exits 0 without admin and changes nothing; `-Undo`
 restores recorded values and removes its task.
 
-### FR-22 — Administrators' reductions
+### FR-22 - Administrators' reductions
 Only the documented, reversible set is reduced: telemetry, diagnostics, error
 reporting, Xbox, mixed reality, maps, wallet, retail demo, search indexer,
 SysMain, selected setup/sensor services, selected telemetry tasks, Widgets,
@@ -222,7 +236,7 @@ pause (opt-out with `-NoUpdatePause`).
 **Acceptance:** networking, Wi-Fi, hotspot, Defender, audio, certificate and
 update services are never in the list.
 
-### FR-23 — Tray presence
+### FR-23 - Tray presence
 A permanent notification icon is created at logon and kept for the life of the
 guardian. Its tooltip shows free memory and commit. Its context menu offers
 *Rescue now*, *Open log*, *Open recovery journal* and the version. The menu and
@@ -234,11 +248,52 @@ only a fallback.
 *Rescue now* runs one rescue pass inline; no extra process is launched; the
 icon is the 16 px frame of the program's own file.
 
+### FR-24 - Early warning
+Every tick the foreground window is asked to answer an empty message within
+150 ms. Two misses in a row are a freeze in the making: the foreground is
+boosted, background programs are calmed from 50% processor, and the tick drops
+to 1 s until it answers again.
+**Acceptance:** the probe never waits longer than 150 ms; a window that cannot
+be asked counts as answering; relief is logged at most once a minute.
+
+### FR-25 - Memory priority
+Under any memory pressure class, background programs of 60 MB or more get a
+low memory priority so Windows reuses their pages first. It is restored after
+two minutes without pressure, and at once for a program that comes to the
+front. While pressure is only *tight*, working sets are emptied only for
+programs that used under 2% of a core since the previous pass.
+**Acceptance:** the foreground program and spared programs are never lowered;
+a refusal is remembered, not retried; no priority outlives the pressure.
+
+### FR-26 - Core reserve and learned offenders
+On a PC with 3 to 32 cores, a background program that keeps saturating after
+being stepped down is kept off the first core until the load passes. A program
+stepped down three times is recorded by name in `learned-hogs.txt` and is
+stepped down from 70% processor from then on.
+**Acceptance:** the original affinity is restored with the other limits; the
+file holds names only, at most 40.
+
+### FR-27 - Limits never follow a program to the front
+On every tick, any limit the guardian holds on the foreground program (and
+programs of the same name) is lifted.
+**Acceptance:** within one tick of a focus change the program has its original
+priority, affinity, disk and memory priority, and is out of efficiency mode.
+
+### FR-28 - User protected list
+Names in `%ProgramData%\PCGuardian\protected.txt` (one per line, re-read every
+10 minutes) are never trimmed, lowered or throttled.
+**Acceptance:** a listed program never appears in a trim or calm log line.
+
+### FR-29 - The guardian cannot be starved
+The guardian runs at BelowNormal while the PC is calm, at Normal while
+processor use is 75% or more, and at AboveNormal while memory is critical, the
+foreground is slow or a window is hung.
+**Acceptance:** the priority follows the state within one tick.
+
 ## 6. Safety requirements
 
 - **SR-1** Never terminate a user application, except the shell per FR-10 and a
-  program confirmed hung per FR-9 (only `Taskmgr` unattended; everything else
-  only on the user's click).
+  program confirmed hung per FR-9, and that one only on the user's click.
 - **SR-2** The live guardian never changes a system setting or registry value.
 - **SR-3** Every admin change is recorded first and is reversible.
 - **SR-4** The live guardian never requests elevation.
@@ -301,8 +356,28 @@ icon is the 16 px frame of the program's own file.
 | FR-21 | `guardian-admin.ps1` state file, `-List`, `-Undo` |
 | FR-22 | `$services`, `$tasks`, `$reg` lists |
 | FR-23 | `Initialize-Tray`, `$script:rescueRequested`, `DoEvents` sleep, `make-icon.ps1` |
+| FR-9 (diagnosis) | `PCG.HungPairs`, `PCG.WaitsOn`, `Help-Stuck`, `$script:troubled` |
+| FR-24 | `PCG.FrontAnswers`, early-warning block in main loop |
+| FR-25 | `PCG.MemPriority`, `Lower-MemPriority`, `Restore-MemPriority`, `Trim-Background -coldOnly` |
+| FR-26 | `Limit-Cores`, `Restore-Cores`, `Note-Offence`, `$hogs` |
+| FR-27 | `Release-Program`, front block in main loop |
+| FR-28 | `Update-Spare`, `$spare` |
+| FR-29 | self-priority block in main loop |
+
+## 9a. Repository layout
+
+| Folder | Holds |
+| --- | --- |
+| `src\` | what runs on the PC: `guardian.ps1`, `guardian-admin.ps1`, `watchdog.ps1` and the three `.vbs` launchers |
+| `install\` | `install.ps1`, `install-admin.ps1`, `uninstall.ps1` |
+| `tools\` | `make-installer.ps1`, `make-icon.ps1`, `selftest.ps1` |
+| `assets\` | `potatoguard.ico`, `potatoguard.png` |
+| `docs\` | this specification |
+| `dist\` | build output, not tracked |
+
+The setup package is flat: every file is unpacked side by side.
 
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **1.0.0**.
+a changelog entry. Current: **1.1.0**.
