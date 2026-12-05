@@ -1,5 +1,22 @@
 # Changelog
 
+## 1.3.0 - 2026-12-05
+
+It now tells you when there is a newer version.
+
+- **Update notice.** While you are away and the PC is calm, the guardian asks
+  GitHub for the newest published release (at most every six hours). If it is
+  newer than the one running, you are told once and the tray menu gains
+  *Update to X now*. Each version is announced once, including across restarts.
+- **The update installs itself when you ask.** *Update now* downloads the
+  release's setup file, checks it against the byte size and SHA-256 the release
+  publishes, and only then runs it silently: no window, no administrator
+  prompt, no reboot, and the guardian comes back on the new version by itself.
+  If the download does not match exactly, nothing is run and the release page
+  opens instead. Its only outbound requests are that release feed and that
+  download, and every failure is silence rather than a complaint about the
+  update check.
+
 ## 1.2.0 - 2026-12-05
 
 Maximum aggression: trouble is declared earlier, relief follows sooner, and a

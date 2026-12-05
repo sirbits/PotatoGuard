@@ -1,4 +1,4 @@
-# PotatoGuard 1.2.0 - self-healing, maximum-aggression mode.
+# PotatoGuard 1.3.0 - self-healing, maximum-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -14,6 +14,11 @@
 #     * Recovery journal: %ProgramData%\PCGuardian\recovery.log (JSON lines).
 #     * One-shot rescue for a PC that is lagging now: run rescue.vbs, or
 #       guardian.ps1 -Rescue. It relieves pressure immediately and exits.
+#     * Tells you once when a newer version is published (while you are away,
+#       never while the PC is under pressure). Click *Update now* and it
+#       downloads the release, checks it against the size and SHA-256 GitHub
+#       publishes, and installs it silently; the guardian comes back on the
+#       new version by itself.
 #
 #   Memory (aggressive)
 #     * Watches how fast free memory falls. At the first sign of a downward
@@ -73,12 +78,13 @@
 
 param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then exit
 
-$VERSION = '1.2.0'
+$VERSION = '1.3.0'
 $ErrorActionPreference = 'SilentlyContinue'
 $dir = Join-Path $env:ProgramData 'PCGuardian'
 $log = Join-Path $dir 'guardian.log'
 $journal = Join-Path $dir 'recovery.log'
 $hbFile = Join-Path $dir 'heartbeat.txt'
+$updateSeenFile = Join-Path $dir 'update-seen.txt'
 
 # One resident guardian per user; rescue has its own lock so it also works
 # while the guardian is running.
@@ -288,8 +294,12 @@ function Write-Journal($kind, $text) {
 
 $script:tray = $null
 $script:miRestart = $null
+$script:miUpdate = $null
+$script:updateTag = ''      # newest published version found, e.g. '1.3.0'
+$script:updateUrl = ''      # its release page
 $script:restartTarget = $null
 $script:rescueRequested = $false
+$script:updateRequested = $false
 
 function Initialize-Tray {
     # A permanent tray presence (FR-23). The 1.x guardian only created an icon
@@ -317,6 +327,12 @@ function Initialize-Tray {
             if ($script:miRestart) { $script:miRestart.Visible = $false }
         })
         [void]$menu.Items.Add($script:miRestart)
+        # Shown only when a newer release exists (FR-31). The click only sets a
+        # flag: the download happens on the loop, never on the tray's thread.
+        $script:miUpdate = New-Object System.Windows.Forms.ToolStripMenuItem('Update now')
+        $script:miUpdate.Visible = $false
+        $script:miUpdate.Add_Click({ $script:updateRequested = $true })
+        [void]$menu.Items.Add($script:miUpdate)
         $miLog = $menu.Items.Add('Open log')
         $miLog.Add_Click({ Start-Process notepad.exe -ArgumentList $log })
         $miJournal = $menu.Items.Add('Open recovery journal')
@@ -1350,6 +1366,104 @@ function Check-Autostart {
     Set-Content $knownFile $known
 }
 
+# ---- update check (FR-31) ------------------------------------------------
+function Get-NewestRelease {
+    # The newest published release, or $null. This is the only request the
+    # guardian ever makes, it carries nothing but the version below, and every
+    # failure (offline, rate limit, a strange answer) is silence: an update
+    # check that complains about itself is worse than one that tries tomorrow.
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        $r = Invoke-RestMethod -Uri 'https://api.github.com/repos/sirbits/PotatoGuard/releases/latest' `
+            -Headers @{ 'User-Agent' = "PotatoGuard/$VERSION" } -TimeoutSec 4 -UseBasicParsing
+        $tag = [string]$r.tag_name
+        $url = [string]$r.html_url
+        if (-not $tag -or -not $url) { return $null }
+        # Only our own release page and our own release asset are ever used.
+        if (-not $url.StartsWith('https://github.com/sirbits/PotatoGuard/releases/')) { return $null }
+        $assetUrl = ''; $digest = ''; $size = [int64]0
+        foreach ($a in @($r.assets)) {
+            if ($a.name -eq 'PotatoGuard-Setup.exe') {
+                $assetUrl = [string]$a.browser_download_url; $digest = [string]$a.digest; $size = [int64]$a.size
+                break
+            }
+        }
+        if ($assetUrl -and -not $assetUrl.StartsWith('https://github.com/sirbits/PotatoGuard/releases/download/')) { $assetUrl = '' }
+        return [pscustomobject]@{ Tag = $tag; Url = $url; AssetUrl = $assetUrl; Digest = $digest; Size = $size }
+    } catch { return $null }
+}
+
+function Test-UpdateNewer($tag) {
+    # 'v1.2.0' -> 1.2.0. A tag that cannot be read is never an update, so a
+    # renamed or malformed release can never produce a notice.
+    try { $new = [version](($tag -replace '^[vV]', '').Trim()) } catch { return $false }
+    try { $cur = [version]$VERSION } catch { return $false }
+    return ($new -gt $cur)
+}
+
+function Get-UpdatePackage($rel) {
+    # Download the release's setup and prove it is the file GitHub says it is:
+    # same size, same SHA-256. Returns the path, or $null when anything at all
+    # is off. Nothing in this function runs the file.
+    if (-not $rel -or -not $rel.AssetUrl) { return $null }
+    $dirU = Join-Path $env:LOCALAPPDATA 'PotatoGuard\update'
+    $file = Join-Path $dirU 'PotatoGuard-Setup.exe'
+    try {
+        New-Item -ItemType Directory -Force -Path $dirU | Out-Null
+        [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
+        Invoke-WebRequest -Uri $rel.AssetUrl -OutFile $file -UseBasicParsing -TimeoutSec 120
+    } catch {
+        Write-Log "update $($rel.Tag): download failed: $($_.Exception.Message)"
+        return $null
+    }
+    $got = (Get-Item $file).Length
+    $ok = ($rel.Size -le 0 -or $got -eq $rel.Size)
+    if ($ok -and $rel.Digest -like 'sha256:*') {
+        $want = ($rel.Digest -replace '^sha256:', '').ToLowerInvariant()
+        $have = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($have -ne $want) { $ok = $false }
+    }
+    if (-not $ok) {
+        Write-Log "update $($rel.Tag): rejected the download ($got bytes, expected $($rel.Size)); nothing was installed"
+        Remove-Item $file -Force -ErrorAction SilentlyContinue
+        return $null
+    }
+    Unblock-File -Path $file -ErrorAction SilentlyContinue
+    return $file
+}
+
+function Invoke-Update {
+    # FR-31: fetch the release again, download it, and only then run the setup
+    # silently. -NoAdminPart keeps the service changes this PC already has
+    # instead of asking for administrator approval on every update. When any
+    # step fails, the release page opens and the user decides; nothing is
+    # installed from an unverified file.
+    $rel = Get-NewestRelease
+    if (-not $rel -or (($rel.Tag -replace '^[vV]', '').Trim()) -ne $script:updateTag) {
+        Write-Log "update $($script:updateTag): the release could not be read back; opening the release page"
+        if ($script:updateUrl) { Start-Process $script:updateUrl }
+        return $false
+    }
+    Show-Notice "Updating PotatoGuard to $($script:updateTag)" 'Downloading the new version. It installs itself in a moment.'
+    $file = Get-UpdatePackage $rel
+    if (-not $file) {
+        Show-Notice 'Update not installed' "PotatoGuard $($script:updateTag) could not be downloaded and checked exactly, so nothing was installed. The release page will open instead."
+        if ($script:updateUrl) { Start-Process $script:updateUrl }
+        return $false
+    }
+    Write-Log "update $($script:updateTag): downloaded and verified; installing silently"
+    Write-Journal 'update' "installing $($script:updateTag)"
+    Show-Notice "Installing PotatoGuard $($script:updateTag)" 'The guardian restarts by itself on the new version.'
+    try {
+        Start-Process -FilePath $file -ArgumentList '/S', '-NoAdminPart' -ErrorAction Stop
+    } catch {
+        Write-Log "update $($script:updateTag): could not start the installer: $($_.Exception.Message)"
+        if ($script:updateUrl) { Start-Process $script:updateUrl }
+        return $false
+    }
+    return $true
+}
+
 # ---- rescue ladder and one-shot rescue (FR-11, FR-12) --------------------
 $script:lastRescueNotice = [datetime]::MinValue
 
@@ -1467,6 +1581,11 @@ $script:lastEarly = [datetime]::MinValue
 $script:lastLift = [datetime]::MinValue
 $script:selfPri = 'BelowNormal'
 $lastPressure = [datetime]::MinValue
+$script:lastUpdate = [datetime]::MinValue
+$script:updateSeen = ''      # version already announced (kept across restarts)
+if (Test-Path $updateSeenFile) {
+    try { $script:updateSeen = ((Get-Content $updateSeenFile -First 1) -replace '^[vV]', '').Trim() } catch {}
+}
 $procs = $null
 
 Write-Log "started $VERSION (self-healing, aggressive)"
@@ -1495,6 +1614,14 @@ while ($true) {
         $cpu = [PCG]::Cpu()
         $now = Get-Date
         $script:lastFree = $avail; $script:lastCommit = $commit
+
+        # Tray "Update now": download, verify and run the setup, then stand
+        # aside. The installer stops this process and starts the task again, so
+        # the new version takes over without a reboot.
+        if ($script:updateRequested) {
+            $script:updateRequested = $false
+            if (Invoke-Update) { exit 0 }
+        }
 
         # Tray menu rescue: run it now, and do not mistake its own pause for a stall.
         if ($script:rescueRequested) {
@@ -1763,6 +1890,30 @@ while ($true) {
                     $btIdleSince = $null
                 }
             } else { $btIdleSince = $null }
+        }
+
+        # ---- is there a newer version? (FR-31) Only while you are away and the PC
+        # is calm, so the request can never compete with your work, and at most
+        # every six hours. One find is enough for the whole session.
+        if (-not $script:updateTag -and -not $squeezed -and $idle -ge 60 -and
+            -not ($tight -or $critical -or $emergency) -and ($now - $script:lastUpdate).TotalHours -ge 6) {
+            $script:lastUpdate = $now
+            $rel = Get-NewestRelease
+            if ($rel -and (Test-UpdateNewer $rel.Tag)) {
+                $script:updateTag = ($rel.Tag -replace '^[vV]', '').Trim()
+                $script:updateUrl = $rel.Url
+                if ($script:miUpdate) {
+                    $script:miUpdate.Text = "Update to $($script:updateTag) now"
+                    $script:miUpdate.Visible = $true
+                }
+                if ($script:updateTag -ne $script:updateSeen) {
+                    $script:updateSeen = $script:updateTag
+                    try { Set-Content -Path $updateSeenFile -Value $script:updateTag } catch {}
+                    Write-Log "update $($script:updateTag) is available (running ${VERSION}): $($rel.Url)"
+                    Write-Journal 'update' "available $($script:updateTag); running $VERSION"
+                    Show-Notice "PotatoGuard $($script:updateTag) is available" "You are running ${VERSION}. Right-click the tray icon and choose Update now: it downloads, checks and installs the new version by itself."
+                }
+            }
         }
 
         # ---- the Windows desktop itself (FR-10)

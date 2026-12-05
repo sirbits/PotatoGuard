@@ -1,6 +1,6 @@
 # PotatoGuard - Specification
 
-**Version:** 1.2.0
+**Version:** 1.3.0
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -31,7 +31,8 @@ requirement is checked.
   responding for at least 20 seconds.
 - It does not reboot, shut down, hibernate or reset the PC.
 - It does not change settings from the unelevated live guardian.
-- It does not collect telemetry or use the network.
+- It does not collect telemetry. Its only network use is the update check in
+  FR-31, which sends nothing but the guardian's own version.
 - It does not replace antivirus or Windows Update policy beyond the documented
   admin part.
 
@@ -310,6 +311,30 @@ program is not open, it has no window, it is not spared, and it used under
 **Acceptance:** a helper whose program is open, or that is working, is never
 ended; ending needs two looks a minute apart.
 
+### FR-31 - Update notice and installation
+When the PC has been idle for a minute, is under no memory pressure, and the
+last check was at least six hours ago, the guardian asks GitHub's public release
+feed for the newest published release. If that release is newer than the running
+version, the user is told once and the tray menu shows *Update to X now*.
+
+Choosing that item downloads the release's `PotatoGuard-Setup.exe` from this
+repository into `%LOCALAPPDATA%\PotatoGuard\update`, checks it against the byte
+size and the SHA-256 that the release reports for that asset, and only then runs
+it silently as `/S -NoAdminPart`. The setup replaces the guardian, restarts the
+scheduled task, and the new version takes over without a reboot and without an
+administrator prompt. If the download fails, or the size or the hash is wrong,
+nothing is run: the file is deleted, the user is told, and the release page
+opens so the decision stays theirs.
+**Acceptance:** no request is made while memory is tight or the process scan was
+slow; an offline PC, a rate limit, a refusal or a tag that cannot be read is
+silent and retried later; each new version is announced once, and the notice
+survives a restart; a downloaded file is never executed unless size and SHA-256
+both match the release; no installation happens without the user's click; the
+update never requests elevation; the files under `%ProgramData%\PCGuardian`,
+`protected.txt` and the user's log and journal survive the update; the only
+addresses ever contacted are this repository's release feed and its release
+asset, and the only data sent is the guardian's own version.
+
 ## 6. Safety requirements
 
 - **SR-1** Never terminate a user application, except the shell per FR-10 and a
@@ -320,7 +345,11 @@ ended; ending needs two looks a minute apart.
 - **SR-4** The live guardian never requests elevation.
 - **SR-5** Protected processes are never trimmed, lowered or throttled.
 - **SR-6** All actions are idempotent, so repeated passes are harmless.
-- **SR-7** No network access, no telemetry, no data leaves the PC.
+- **SR-7** No telemetry, and no personal data leaves the PC. The only outbound
+  requests are the public release feed of FR-31 and, on the user's click, that
+  release's setup file from this repository. They carry nothing but the
+  guardian's own version, and nothing is ever executed that has not first been
+  matched against the size and SHA-256 the release publishes.
 - **SR-8** Internal maps are pruned when processes exit; memory cannot grow.
 - **SR-9** Logs and journal rotate at 200 KB.
 - **SR-10** Processes with the same name as the foreground program are
@@ -334,7 +363,7 @@ ended; ending needs two looks a minute apart.
 | PB-2 | One `Get-Process` enumeration per tick |
 | PB-3 | Guardian working set below 90 MB |
 | PB-4 | Tick work below 120 ms with 250 processes |
-| PB-5 | No work at all between idle ticks except memory/CPU sampling |
+| PB-5 | No work at all between idle ticks except memory/CPU sampling, and the six-hourly update check while idle |
 | PB-6 | Trim work per pass is time-bounded (150 ms; 300 ms ladder; 1.2 s rescue) |
 | PB-7 | Hang checks never block: `IsHungAppWindow`, never `Process.Responding` |
 | PB-8 | Per-process CPU sampling is limited to the 40 largest background programs and bounded at 400 ms per pass |
@@ -385,6 +414,7 @@ ended; ending needs two looks a minute apart.
 | FR-28 | `Update-Spare`, `$spare` |
 | FR-29 | self-priority block in main loop |
 | FR-30 | `Close-IdleHelpers`, `Load-Helpers`, `$idleHelpers` |
+| FR-31 | `Get-NewestRelease`, `Test-UpdateNewer`, update block in main loop |
 
 ## 9a. Repository layout
 
@@ -402,4 +432,4 @@ The setup package is flat: every file is unpacked side by side.
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **1.2.0**.
+a changelog entry. Current: **1.3.0**.

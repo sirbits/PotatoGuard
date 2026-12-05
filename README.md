@@ -177,7 +177,7 @@ powershell -ExecutionPolicy Bypass -File install\install.ps1
 
 ## What it does
 
-The live guardian runs as you, from sign-in, and never needs administrator rights. It is plain PowerShell: no service of its own, no network access, no telemetry.
+The live guardian runs as you, from sign-in, and never needs administrator rights. It is plain PowerShell: no service of its own, no telemetry, and one outbound check every six hours for a newer version - nothing about your PC is sent, and it only downloads a release you asked for.
 
 ### Before a freeze
 
@@ -192,7 +192,7 @@ The live guardian runs as you, from sign-in, and never needs administrator right
   </tr>
   <tr valign="top">
     <td><strong>Memory forecast</strong></td>
-    <td>A trend of free memory and commit projects when the PC would run out. Relief starts 75 seconds before that point.</td>
+    <td>A trend of free memory and commit projects when the PC would run out. Relief starts 120 seconds before that point.</td>
   </tr>
   <tr valign="top">
     <td><strong>Memory priority</strong></td>
@@ -216,7 +216,7 @@ The live guardian runs as you, from sign-in, and never needs administrator right
   </tr>
   <tr valign="top">
     <td><strong>Learning</strong></td>
-    <td>A program stepped down three times is remembered and stepped down from 70% in future. A program that takes its memory straight back is left alone for longer each time (10 minutes, then 20, 40, up to 2 hours), and the record fades by one step a day.</td>
+    <td>A program stepped down three times is remembered and stepped down from 60% in future. A program that takes its memory straight back is left alone for longer each time (10 minutes, then 20, 40, up to 2 hours), and the record fades by one step a day.</td>
   </tr>
   <tr valign="top">
     <td><strong>Focus follows you</strong></td>
@@ -225,6 +225,10 @@ The live guardian runs as you, from sign-in, and never needs administrator right
   <tr valign="top">
     <td><strong>Leftover helpers</strong></td>
     <td>Crash reporters and tray helpers whose program is closed are ended once they have sat idle for a minute.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>New versions</strong></td>
+    <td>While the PC is idle, it asks once every six hours whether a newer version has been published, and tells you once. Choose <strong>Update now</strong> in the tray and it downloads the release, checks it against the size and SHA-256 GitHub reports, and installs it silently - no window, no administrator prompt, no reboot.</td>
   </tr>
 </table>
 
