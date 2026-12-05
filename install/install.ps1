@@ -87,7 +87,16 @@ if (Test-Path (Join-Path $dir 'guardian.ps1')) {
 Disable-ScheduledTask -TaskName 'PC Guardian' -ErrorAction SilentlyContinue | Out-Null
 Disable-ScheduledTask -TaskName 'PC Guardian Watchdog' -ErrorAction SilentlyContinue | Out-Null
 
-foreach ($f in $files) { Copy-Item (Join-Path $stage $f) $dir -Force }
+try {
+    foreach ($f in $files) { Copy-Item (Join-Path $stage $f) $dir -Force }
+} catch {
+    # SR-11: a copy that fails half way must not leave a mix of versions, nor
+    # both tasks disabled so that nothing starts at the next sign-in.
+    if (Test-Path $prev) { [void](Restore-Previous $dir $prev $files) }
+    Enable-ScheduledTask -TaskName 'PC Guardian' -ErrorAction SilentlyContinue | Out-Null
+    Enable-ScheduledTask -TaskName 'PC Guardian Watchdog' -ErrorAction SilentlyContinue | Out-Null
+    throw "the new files could not be copied ($($_.Exception.Message)); the previous version was kept"
+}
 Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
 
 # stop a copy that is already running, so the new one takes over

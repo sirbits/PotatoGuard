@@ -1,4 +1,4 @@
-# PotatoGuard 1.4.0 - self-healing, maximum-aggression mode.
+# PotatoGuard 1.5.0 - self-healing, maximum-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -98,7 +98,7 @@
 
 param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then exit
 
-$VERSION = '1.4.0'
+$VERSION = '1.5.0'
 # When releases are signed, put the signing certificate's thumbprint here and a
 # setup that is not signed by it is refused (FR-33). See tools\make-installer.ps1
 # -CertThumbprint. Empty: releases are not signed, and the published size and
@@ -618,12 +618,21 @@ function Top-Users($procs) {
 
 # Least-squares slope of a (time, value) series, in value units per second.
 # Used to predict when free memory or commit would reach its floor (FR-2).
-function Get-Trend($hist, $index) {
-    $n = $hist.Count
+# $window > 0 keeps only the last $window seconds (FR-39). The points are copied
+# with a loop: @(... | Where-Object) unrolls a lone (time, free, commit) point
+# into three numbers.
+function Get-Trend($hist, $index, $window = 0) {
+    $pts = $hist
+    if ($window -gt 0 -and $hist.Count -gt 0) {
+        $cut = $hist[$hist.Count - 1][0].AddSeconds(-$window)
+        $pts = New-Object System.Collections.Generic.List[object]
+        foreach ($pt in $hist) { if ($pt[0] -ge $cut) { $pts.Add($pt) } }
+    }
+    $n = $pts.Count
     if ($n -lt 3) { return 0.0 }
-    $t0 = $hist[0][0]
+    $t0 = $pts[0][0]
     $sx = 0.0; $sy = 0.0; $sxy = 0.0; $sxx = 0.0
-    foreach ($pt in $hist) {
+    foreach ($pt in $pts) {
         $x = ($pt[0] - $t0).TotalSeconds
         $y = [double]$pt[$index]
         $sx += $x; $sy += $y; $sxy += $x * $y; $sxx += $x * $x
@@ -631,6 +640,76 @@ function Get-Trend($hist, $index) {
     $den = ($n * $sxx) - ($sx * $sx)
     if ($den -eq 0) { return 0.0 }
     return (($n * $sxy) - ($sx * $sy)) / $den
+}
+
+# ---- foresight (FR-37, FR-38). Pure rules first, so the tests can check them.
+# Footprint: a new high is taken at once; an old one fades 0.5% per sample.
+function Get-Footprint($old, $cur) {
+    if ($cur -ge $old) { return [int]$cur }
+    return [int][Math]::Max($cur, $old * 0.995)
+}
+# Memory a program is still expected to take: its footprint minus what it holds.
+function Get-ForeseenNeed($footMB, $nowMB) {
+    return [int][Math]::Max(0, $footMB - $nowMB)
+}
+# Hour of the week, 0..167, Sunday 00:00 first.
+function Get-RhythmSlot($t) {
+    return ([int]$t.DayOfWeek) * 24 + $t.Hour
+}
+# Share of an hour spent under pressure, smoothed across weeks.
+function Get-RhythmValue($old, $frac) {
+    return [Math]::Round((0.7 * $old) + (0.3 * $frac), 3)
+}
+# Pressure is expected when this hour, or the one 15 minutes ahead, usually has it.
+function Test-RhythmBusy($rhythm, $t) {
+    $a = [double]$rhythm[(Get-RhythmSlot $t)]
+    $b = [double]$rhythm[(Get-RhythmSlot $t.AddMinutes(15))]
+    return ([Math]::Max($a, $b) -ge 0.15)
+}
+
+# A file is written beside itself and then moved into place, so a crash or a
+# full disk mid-write leaves the old file, never half of a new one.
+function Save-Atomic($path, $lines) {
+    try {
+        $tmp = $path + '.tmp'
+        Set-Content -Path $tmp -Value $lines -Encoding ASCII
+        Move-Item -Path $tmp -Destination $path -Force
+    } catch {}
+}
+
+$footFile = Join-Path $dir 'footprints.txt'
+$rhythmFile = Join-Path $dir 'rhythm.txt'
+$script:foot = @{}            # program name -> learned footprint, MB
+$script:footDirty = $false
+$script:rhythm = New-Object double[] 168
+
+function Load-Footprints {
+    if (-not (Test-Path $footFile)) { return }
+    try {
+        foreach ($l in Get-Content $footFile) {
+            $p = $l -split "`t"
+            if ($p.Count -eq 2 -and $p[0] -and ($p[1] -as [int]) -gt 0) { $script:foot[$p[0]] = [int]$p[1] }
+        }
+    } catch { $script:foot = @{} }
+}
+
+function Save-Footprints {
+    # Bounded: the 300 largest names (SR-8).
+    $keep = @($script:foot.GetEnumerator() | Sort-Object Value -Descending | Select-Object -First 300)
+    $script:foot = @{}
+    foreach ($kv in $keep) { $script:foot[$kv.Key] = $kv.Value }
+    Save-Atomic $footFile @($keep | ForEach-Object { "$($_.Key)`t$($_.Value)" })
+    $script:footDirty = $false
+}
+
+function Load-Rhythm {
+    if (-not (Test-Path $rhythmFile)) { return }
+    try {
+        $v = @(Get-Content $rhythmFile)
+        if ($v.Count -eq 168) {
+            for ($i = 0; $i -lt 168; $i++) { $script:rhythm[$i] = [Math]::Min(1.0, [Math]::Max(0.0, [double]$v[$i])) }
+        }
+    } catch { $script:rhythm = New-Object double[] 168 }
 }
 
 # How long a program that took its memory straight back is left alone (FR-4):
@@ -1560,9 +1639,10 @@ function Get-NewestRelease {
     # failure (offline, rate limit, a strange answer) is silence: an update
     # check that complains about itself is worse than one that tries tomorrow.
     try {
+        $ProgressPreference = 'SilentlyContinue'
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         $r = Invoke-RestMethod -Uri 'https://api.github.com/repos/sirbits/PotatoGuard/releases/latest' `
-            -Headers @{ 'User-Agent' = "PotatoGuard/$VERSION" } -TimeoutSec 4 -UseBasicParsing
+            -Headers @{ 'User-Agent' = "PotatoGuard/$VERSION" } -TimeoutSec 10 -UseBasicParsing
         $tag = [string]$r.tag_name
         $url = [string]$r.html_url
         if (-not $tag -or -not $url) { return $null }
@@ -1597,6 +1677,7 @@ function Get-UpdatePackage($rel) {
     $file = Join-Path $dirU 'PotatoGuard-Setup.exe'
     try {
         New-Item -ItemType Directory -Force -Path $dirU | Out-Null
+        $ProgressPreference = 'SilentlyContinue'     # PS 5.1 draws progress per chunk: many times slower
         [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
         Invoke-WebRequest -Uri $rel.AssetUrl -OutFile $file -UseBasicParsing -TimeoutSec 120
     } catch {
@@ -1846,6 +1927,7 @@ $script:lastSys = [datetime]::MinValue     # last measurement of what Windows ho
 $script:sysMB = 0
 $script:sysTop = ''
 $script:updateSeen = ''      # version already announced (kept across restarts)
+$script:updateNoticeDue = $false   # found while you were away; told when you are back
 if (Test-Path $updateSeenFile) {
     try { $script:updateSeen = ((Get-Content $updateSeenFile -First 1) -replace '^[vV]', '').Trim() } catch {}
 }
@@ -1860,6 +1942,24 @@ $lastStall = [datetime]::MinValue
 $hist = New-Object System.Collections.Generic.List[object]   # recent (time, free MB)
 $busyRuns = 0; $calmRuns = 0
 $sleep = 10
+
+# Foresight state (FR-37, FR-38). Unreadable files start empty.
+Load-Footprints
+Load-Rhythm
+$prevProcs = $null
+$script:lastFootSample = Get-Date      # first sample after a minute, not at logon
+$script:lastFootSave = Get-Date
+$script:foreseeUntil = [datetime]::MinValue
+$script:foreseeWhy = ''
+$script:foreseenAt = @{}               # name -> when a shortage was last foreseen for it
+$script:prevFront = ''
+$script:rhySlot = Get-RhythmSlot (Get-Date)
+$script:rhyMinute = (Get-Date).ToString('yyyyMMddHHmm')
+$script:rhyPressed = $false
+$script:rhyMinutes = 0
+$script:rhyHits = 0
+$script:expect = $false
+$script:lastExpectCheck = [datetime]::MinValue
 $script:lastTick = $null
 Initialize-Tray
 
@@ -1883,7 +1983,11 @@ while ($true) {
         # the new version takes over without a reboot.
         if ($script:updateRequested) {
             $script:updateRequested = $false
-            if (Invoke-Update) { exit 0 }
+            if (Invoke-Update) {
+                # Leave no ghost icon in the tray for the installer's few seconds.
+                try { $script:tray.Visible = $false; $script:tray.Dispose() } catch {}
+                exit 0
+            }
         }
 
         # Tray menu rescue: run it now, and do not mistake its own pause for a stall.
@@ -1910,6 +2014,7 @@ while ($true) {
         $swPh = [System.Diagnostics.Stopwatch]::StartNew()
 
         # One process enumeration per tick; every check below reuses it.
+        $prevProcs = $procs     # keys stay readable after its values are disposed
         $procs = Get-ProcessList $procs
         $phaseScan = $swPh.ElapsedMilliseconds
         # A snapshot that already took a while means the PC is paged out and slow.
@@ -1966,6 +2071,61 @@ while ($true) {
             Write-Log "$($fr[1]) came to the front: its limits were lifted"
         }
 
+        # ---- foresight (FR-37): learn what each program grows to, once a minute.
+        if (-not $squeezed -and ($now - $script:lastFootSample).TotalSeconds -ge 60) {
+            $script:lastFootSample = $now
+            $sum = @{}
+            foreach ($p in $procs.Values) {
+                if ($p.Id -eq $PID) { continue }
+                try { if ($p.SessionId -eq 0) { continue }; $sum[$p.Name] = [long]$sum[$p.Name] + $p.WorkingSet64 } catch {}
+            }
+            foreach ($kv in $sum.GetEnumerator()) {
+                $mb = [int]($kv.Value / 1MB)
+                $old = if ($script:foot.ContainsKey($kv.Key)) { [int]$script:foot[$kv.Key] } else { 0 }
+                if ($old -eq 0 -and $mb -lt 150) { continue }
+                $new = Get-Footprint $old $mb
+                if ($new -ne $old) { $script:foot[$kv.Key] = $new; $script:footDirty = $true }
+            }
+            if ($script:footDirty -and ($now - $script:lastFootSave).TotalMinutes -ge 10) {
+                $script:lastFootSave = $now
+                Save-Footprints
+            }
+            foreach ($k in @($script:foreseenAt.Keys)) {
+                if (($now - $script:foreseenAt[$k]).TotalMinutes -ge 10) { $script:foreseenAt.Remove($k) }
+            }
+        }
+
+        # ---- foresight (FR-37): a known program that starts a process or comes
+        # to the front will take its usual memory. Room is made before it asks.
+        if ($script:foot.Count -gt 0) {
+            $cands = @{}
+            if ($prevProcs) {
+                foreach ($id in $procs.Keys) {
+                    if (-not $prevProcs.ContainsKey($id)) {
+                        $nm = $procs[$id].Name
+                        if ($script:foot.ContainsKey($nm)) { $cands[$nm] = $true }
+                    }
+                }
+            }
+            if ($fr[1] -and $fr[1] -ne $script:prevFront -and $script:foot.ContainsKey($fr[1])) { $cands[$fr[1]] = $true }
+            foreach ($nm in @($cands.Keys)) {
+                if ($script:foreseenAt.ContainsKey($nm) -and ($now - $script:foreseenAt[$nm]).TotalSeconds -lt 120) { continue }
+                $holds = [long]0
+                foreach ($p in $procs.Values) { if ($p.Name -eq $nm) { try { $holds += $p.WorkingSet64 } catch {} } }
+                $holds = [int]($holds / 1MB)
+                $need = Get-ForeseenNeed $script:foot[$nm] $holds
+                if ($need -ge 100 -and ($avail - $need) -lt $TIGHT_FREE) {
+                    $script:foreseenAt[$nm] = $now
+                    $script:foreseeUntil = $now.AddSeconds(60)
+                    $script:foreseeWhy = "$nm usually grows to $($script:foot[$nm]) MB (holds $holds)"
+                    $lastTrim = [datetime]::MinValue        # release on this tick, not the next
+                    Write-Log "foreseen: $($script:foreseeWhy), free $avail MB; making room before it asks"
+                    Write-Journal 'foresight' "$($script:foreseeWhy); free ${avail}MB"
+                }
+            }
+        }
+        if ($fr[1]) { $script:prevFront = $fr[1] }
+
         # ---- early warning (FR-24): is the window in front answering right now?
         # A freeze starts as a hesitation. Seen twice in a row, the same harmless
         # relief a hang would get is given now, seconds before Windows would call
@@ -2002,8 +2162,10 @@ while ($true) {
         }
         # Prediction (FR-2): the least-squares trend of free memory AND commit says
         # when the PC would run out, so relief starts while it can still keep up.
-        $slope = Get-Trend $hist 1
-        $commitSlope = Get-Trend $hist 2
+        # FR-39: the worse of the minute trend and the 15 s trend, so a sudden
+        # fall is not averaged away by a calm minute before it.
+        $slope = [Math]::Min((Get-Trend $hist 1), (Get-Trend $hist 1 15))
+        $commitSlope = [Math]::Max((Get-Trend $hist 2), (Get-Trend $hist 2 15))
         if ($slope -lt 0) { $fall = [Math]::Max($fall, -$slope) }
         $leftFree   = if ($slope -lt -0.5) { ($avail - $EMERG_FREE) / (-$slope) } else { 99999 }
         $leftCommit = if ($commitSlope -gt 0.02) { (97 - $commit) / $commitSlope } else { 99999 }
@@ -2019,7 +2181,13 @@ while ($true) {
             emergCommit = $EMERG_COMMIT; critCommit = $CRIT_COMMIT; tightCommit = $TIGHT_COMMIT
         }
         $emergency = $pf.emergency; $critical = $pf.critical; $tight = $pf.tight
-        $heading = ($secondsLeft -lt 120) -and ($avail -lt ($TIGHT_FREE * 2.2))   # on course to run out within 2 min
+        # On course to run out within 2 min (4 min, with more room, in an hour
+        # that usually brings pressure: FR-38), or a shortage foreseen (FR-37).
+        $lookS = if ($script:expect) { 240 } else { 120 }
+        $roomX = if ($script:expect) { 2.8 } else { 2.2 }
+        $heading = ($secondsLeft -lt $lookS) -and ($avail -lt ($TIGHT_FREE * $roomX))
+        $foreseen = $now -lt $script:foreseeUntil
+        if ($foreseen) { $heading = $true }
         # ---- hover text: what the guardian sees and is doing, at a glance
         if ($script:tray) {
             $state = 'all calm'
@@ -2031,7 +2199,9 @@ while ($true) {
             elseif ($emergency) { $state = 'memory emergency' }
             elseif ($critical) { $state = 'memory critical' }
             elseif ($script:slowFront -ge 1) { $state = 'easing a slow window' }
+            elseif ($foreseen) { $state = 'making room ahead of time' }
             elseif ($tight -or $heading) { $state = 'memory tight' }
+            elseif ($script:expect) { $state = 'calm, expecting a busy hour' }
             elseif ($cpu -ge $CPU_LOWER_AT) { $state = 'processor busy' }
             $held = @{}
             foreach ($m in $lowered, $throttled, $bgMode, $affSet) { foreach ($k in $m.Keys) { $held[$k] = $true } }
@@ -2066,6 +2236,31 @@ while ($true) {
         while ($script:stalls.Count -gt 0 -and ($now - $script:stalls[0]).TotalMinutes -gt 10) { $script:stalls.RemoveAt(0) }
         $script:lastTick = Get-Date
 
+        # ---- rhythm (FR-38): which hours of the week usually bring pressure.
+        # "heading" is left out on purpose: expectation widens it, and counting
+        # it would keep an hour expected for ever.
+        if ($tight -or $critical -or $emergency -or $stallNow) { $script:rhyPressed = $true }
+        $mk = $now.ToString('yyyyMMddHHmm')
+        if ($mk -ne $script:rhyMinute) {
+            $script:rhyMinute = $mk
+            $script:rhyMinutes++
+            if ($script:rhyPressed) { $script:rhyHits++ }
+            $script:rhyPressed = $false
+            $slotNow = Get-RhythmSlot $now
+            if ($slotNow -ne $script:rhySlot) {
+                if ($script:rhyMinutes -ge 20) {
+                    $script:rhythm[$script:rhySlot] = Get-RhythmValue $script:rhythm[$script:rhySlot] ($script:rhyHits / $script:rhyMinutes)
+                    $inv = [Globalization.CultureInfo]::InvariantCulture
+                    Save-Atomic $rhythmFile @($script:rhythm | ForEach-Object { $_.ToString($inv) })
+                }
+                $script:rhySlot = $slotNow; $script:rhyMinutes = 0; $script:rhyHits = 0
+            }
+            $was = $script:expect
+            $script:expect = Test-RhythmBusy $script:rhythm $now
+            if ($script:expect -and -not $was) { Write-Log 'this hour usually brings memory pressure: looking further ahead' }
+            elseif ($was -and -not $script:expect) { Write-Log 'the usual busy hour has passed: normal look-ahead again' }
+        }
+
         # ---- memory: release what background programs hold but do not need
         $gap = if ($emergency) { $GAP_EMERG } elseif ($critical) { $GAP_CRIT } elseif ($heading) { 10 } else { $GAP_NORMAL }
         # Back off while releases find nothing: repeating a pass that frees 0 MB
@@ -2088,7 +2283,7 @@ while ($true) {
             $lastTrim = $now
             $after = 0; $t2 = 0; $c2 = 0
             [PCG]::Mem([ref]$after, [ref]$t2, [ref]$c2)
-            $why = if ($emergency) { 'emergency' } elseif ($critical) { 'critical' } elseif ($heading -and -not $tight) { "falling $([int]$fall) MB/s, about $([int]$secondsLeft) s left" } else { 'tight' }
+            $why = if ($emergency) { 'emergency' } elseif ($critical) { 'critical' } elseif ($foreseen -and -not $tight) { "foreseen: $($script:foreseeWhy)" } elseif ($heading -and -not $tight) { "falling $([int]$fall) MB/s, about $([int]$secondsLeft) s left" } else { 'tight' }
             Write-Log ("memory $why (free $avail MB, commit $commit%): released $($r[1]) MB from $($r[0]) background programs; free now $after MB; in front: $($r[2])")
             if ($critical -or $emergency) {
                 Write-Journal 'memory' "$why; released $($r[1])MB from $($r[0]) programs; free $after MB; in front: $($r[2])"
@@ -2221,7 +2416,7 @@ while ($true) {
         # is calm, so the request can never compete with your work, and at most
         # every six hours. One find is enough for the whole session.
         if (-not $script:updateTag -and -not $squeezed -and $idle -ge 60 -and -not $script:ioStorm -and
-            -not ($tight -or $critical -or $emergency) -and ($now - $script:lastUpdate).TotalHours -ge 6) {
+            -not ($critical -or $emergency) -and ($now - $script:lastUpdate).TotalHours -ge 6) {
             $script:lastUpdate = $now
             $rel = Get-NewestRelease
             if ($rel -and (Test-UpdateNewer $rel.Tag)) {
@@ -2231,14 +2426,20 @@ while ($true) {
                     $script:miUpdate.Text = "Update to $($script:updateTag) now"
                     $script:miUpdate.Visible = $true
                 }
+                Write-Log "update $($script:updateTag) is available (running ${VERSION}): $($rel.Url)"
                 if ($script:updateTag -ne $script:updateSeen) {
-                    $script:updateSeen = $script:updateTag
-                    try { Set-Content -Path $updateSeenFile -Value $script:updateTag } catch {}
-                    Write-Log "update $($script:updateTag) is available (running ${VERSION}): $($rel.Url)"
+                    $script:updateNoticeDue = $true
                     Write-Journal 'update' "available $($script:updateTag); running $VERSION"
-                    Show-Notice "PotatoGuard $($script:updateTag) is available" "You are running ${VERSION}. Right-click the tray icon and choose Update now: it downloads, checks and installs the new version by itself."
                 }
             }
+        }
+        # The check runs while you are away; the notice waits until you are back,
+        # and only then is the version recorded as announced (FR-31).
+        if ($script:updateNoticeDue -and $idle -lt 30) {
+            $script:updateNoticeDue = $false
+            $script:updateSeen = $script:updateTag
+            try { Set-Content -Path $updateSeenFile -Value $script:updateTag } catch {}
+            Show-Notice "PotatoGuard $($script:updateTag) is available" "You are running ${VERSION}. Right-click the tray icon and choose Update to $($script:updateTag) now: it downloads, checks and installs the new version by itself."
         }
 
         # ---- the Windows desktop itself (FR-10)
@@ -2293,6 +2494,7 @@ while ($true) {
         elseif ($critical -or $heading -or $cpu -ge 90 -or $hungSince.Count -gt 0) { $sleep = 2 }
         elseif ($tight -or $cpu -ge 75) { $sleep = 4 }
         elseif ($idle -ge 300) { $sleep = 20 }
+        if ($script:expect -and $sleep -gt 4) { $sleep = if ($idle -ge 300) { 8 } else { 4 } }   # FR-38
         # Sleep in small steps, pumping the tray's message queue so its menu and
         # balloon tips stay responsive without a second process or a busy loop.
         $wake = (Get-Date).AddSeconds($sleep)

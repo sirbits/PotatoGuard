@@ -1,5 +1,36 @@
 # Changelog
 
+## 1.5.0 - 2026-12-05
+
+Foresight: the guardian now uses the past to act on what is about to happen,
+instead of only on what is happening.
+
+- **It learns what each program grows to.** Once a minute the memory each
+  program holds is added up and its high point remembered in
+  `footprints.txt`. When a known program starts or comes to the front and its
+  usual size would leave memory short, idle programs are released at once,
+  before it asks. The log says which program and how much it usually takes.
+- **It learns the busy hours of your week.** Each hour of the week remembers
+  how often it brought memory pressure (`rhythm.txt`). In an hour that usually
+  does, the guardian looks four minutes ahead instead of two, with more room,
+  and checks every 4 s.
+- **A sudden fall is seen within seconds.** A 15 s trend sits beside the
+  minute trend, and the worse of the two decides; a calm minute no longer
+  hides a sharp drop.
+- **Update notices are no longer lost.** The check used to be skipped whenever
+  memory was merely tight, which on a 4 GB PC is most of the time, so it could
+  never run. It now only waits out critical memory. The notice used to be shown
+  while you were away (that is when the check runs) and then never again; it
+  now waits until you are back at the PC. Downloads no longer draw an invisible
+  progress bar, which made PowerShell 5.1 many times slower, and the check
+  allows 10 s instead of 4 on a slow connection.
+- **A failed update can no longer leave the guardian off.** If copying the new
+  files fails half way, the installer puts the previous files back and
+  re-enables both scheduled tasks; before, both stayed disabled until the
+  next install.
+- Both files are written whole or not at all, are bounded, and an unreadable
+  one simply starts empty. Tests cover every new rule.
+
 ## 1.4.0 - 2026-12-05
 
 Seven weaknesses found in a review of 1.3.0 are addressed. Nothing is done for

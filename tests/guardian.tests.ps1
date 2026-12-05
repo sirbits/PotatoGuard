@@ -86,7 +86,8 @@ Check 'the payload is not signed with an unpinned certificate' `
 # ---- the rules, pulled out of the guardian --------------------------------
 Write-Host '  guardian rules'
 . ([scriptblock]::Create((Get-FunctionsText $guardian @('Get-SkipMinutes', 'Get-PressureState', 'Get-SystemLoad',
-    'Format-Report', 'Test-PackageTrust', 'Test-UpdateNewer', 'Get-Trend'))))
+    'Format-Report', 'Test-PackageTrust', 'Test-UpdateNewer', 'Get-Trend',
+    'Get-Footprint', 'Get-ForeseenNeed', 'Get-RhythmSlot', 'Get-RhythmValue', 'Test-RhythmBusy'))))
 
 Check 'backoff doubles and stops at two hours' `
     ((Get-SkipMinutes 1) -eq 10 -and (Get-SkipMinutes 2) -eq 20 -and (Get-SkipMinutes 3) -eq 40 -and
@@ -115,6 +116,36 @@ $falling = New-Object System.Collections.Generic.List[object]
 for ($i = 0; $i -lt 6; $i++) { $falling.Add(@($now.AddSeconds($i * 5), (5000 - ($i * 5 * 10)), 60)) }
 Check 'the trend reads a fall of 10 MB/s' ([Math]::Abs((Get-Trend $falling 1) + 10) -lt 0.01) (Get-Trend $falling 1)
 Check 'the trend of two points is unknown' ((Get-Trend @(@($now, 1, 1), @($now.AddSeconds(5), 2, 1)) 1) -eq 0)
+
+# FR-39: a flat 45 s, then a fall of 40 MB/s for 15 s.
+$sudden = New-Object System.Collections.Generic.List[object]
+for ($i = 0; $i -le 9; $i++) { $sudden.Add(@($now.AddSeconds($i * 5), 5000, 60)) }
+for ($i = 1; $i -le 3; $i++) { $sudden.Add(@($now.AddSeconds(45 + ($i * 5)), (5000 - ($i * 5 * 40)), 60)) }
+$fast = Get-Trend $sudden 1 15; $slow = Get-Trend $sudden 1
+Check 'the fast trend reads a sudden fall' ([Math]::Abs($fast + 40) -lt 0.01) $fast
+Check 'the minute trend reads it smaller' ($slow -lt 0 -and $slow -gt $fast) $slow
+$lone = New-Object System.Collections.Generic.List[object]
+$lone.Add(@($now, 100, 1)); $lone.Add(@($now.AddSeconds(30), 50, 1))
+Check 'a fast window with one point is unknown' ((Get-Trend $lone 1 15) -eq 0)
+
+# FR-37: footprints and foreseen need.
+Check 'a new high is taken at once' ((Get-Footprint 500 800) -eq 800)
+Check 'an old high fades slowly' ((Get-Footprint 1000 200) -eq 995)
+Check 'a fade never goes below what is held' ((Get-Footprint 201 200) -eq 200)
+Check 'need is footprint minus what is held' ((Get-ForeseenNeed 1200 300) -eq 900)
+Check 'a program at its footprint needs nothing' ((Get-ForeseenNeed 800 900) -eq 0)
+
+# FR-38: rhythm slots, smoothing and expectation.
+$sun = [datetime]'2026-12-06 00:10'      # a Sunday
+$sat = [datetime]'2026-12-05 23:50'      # the Saturday before it
+Check 'Sunday midnight is slot 0' ((Get-RhythmSlot $sun) -eq 0)
+Check 'Saturday 23:00 is slot 167' ((Get-RhythmSlot $sat) -eq 167)
+Check 'rhythm smooths 0.7 old + 0.3 new' ((Get-RhythmValue 0.5 1.0) -eq 0.65)
+$rh = New-Object double[] 168
+Check 'an empty rhythm expects nothing' (-not (Test-RhythmBusy $rh $sat))
+$rh[0] = 0.2
+Check 'the hour 15 minutes ahead counts' (Test-RhythmBusy $rh $sat)
+Check 'a quiet hour well before does not' (-not (Test-RhythmBusy $rh $sat.AddMinutes(-30)))
 
 $sysProcs = @{
     1 = [pscustomobject]@{ Name = 'MsMpEng'; WorkingSet64 = 400MB; SessionId = 0 }
