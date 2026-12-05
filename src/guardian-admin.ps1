@@ -127,10 +127,12 @@ function Write-Log($text) {
 }
 
 function Load-State {
-    $s = @{ services = @{}; tasks = @{}; reg = @{} }
+    # running: whether each service was running before it was disabled, so undo
+    # can start it again. A PC is only as it was if its services are running.
+    $s = @{ services = @{}; tasks = @{}; reg = @{}; running = @{} }
     if (Test-Path $stateFile) {
         $j = Get-Content $stateFile -Raw | ConvertFrom-Json
-        foreach ($k in 'services', 'tasks', 'reg') {
+        foreach ($k in 'services', 'tasks', 'reg', 'running') {
             if ($j.$k) { foreach ($p in $j.$k.PSObject.Properties) { $s[$k][$p.Name] = $p.Value } }
         }
     }
@@ -186,6 +188,20 @@ if ($Undo) {
         $v = [int]$state.services[$n]
         if ($v -ge 2 -and $v -le 4) { Set-Service -Name $n -StartupType (Start-Name $v) }
     }
+    # A service that was running before PotatoGuard is started again, so the PC
+    # is as it was rather than merely able to be. State files written before
+    # 1.4.0 did not record this; for those, an Automatic service is taken to
+    # have been running.
+    $restarted = 0
+    foreach ($n in @($state.services.Keys)) {
+        if (-not (Test-Path (Svc-Key $n))) { continue }
+        $wasRunning = if ($state.running.ContainsKey($n)) { "$($state.running[$n])" -eq 'Running' }
+                      else { [int]$state.services[$n] -eq 2 }
+        if (-not $wasRunning) { continue }
+        if ((Get-Service $n).Status -ne 'Running') {
+            try { Start-Service -Name $n -ErrorAction Stop; $restarted++ } catch {}
+        }
+    }
     foreach ($t in @($state.tasks.Keys)) {
         if ($state.tasks[$t] -ne 'Disabled') { $p = Split-Task $t; [void](Enable-ScheduledTask -TaskPath $p[0] -TaskName $p[1]) }
     }
@@ -202,7 +218,7 @@ if ($Undo) {
     }
     Remove-Item $stateFile -Force
     Write-Log 'undo: services, tasks and settings put back; scheduled task removed'
-    'Undone. Services start again at the next restart (or start them by hand).'
+    "Undone. Everything is back as it was: $restarted services that were running before are started again."
     exit 0
 }
 
@@ -214,6 +230,7 @@ foreach ($n in $services) {
     if (-not (Test-Path $k)) { continue }
     $start = (Get-ItemProperty $k).Start
     if (-not $state.services.ContainsKey($n)) { $state.services[$n] = $start; $dirty = $true }
+    if (-not $state.running.ContainsKey($n)) { $state.running[$n] = "$((Get-Service $n).Status)"; $dirty = $true }
     if ($start -ne 4) { Set-Service -Name $n -StartupType Disabled; $changed += "$n disabled" }
     if ((Get-Service $n).Status -ne 'Stopped') { Stop-Service -Name $n -Force; $changed += "$n stopped" }
 }

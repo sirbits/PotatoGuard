@@ -19,8 +19,12 @@
 #   It is still an unsigned binary: SmartScreen can ask for confirmation, and
 #   signing it with a real certificate is the only way to remove that.
 param(
-    [string]$Version = '1.3.0',
-    [string]$OutDir = (Join-Path (Split-Path $PSScriptRoot -Parent) 'dist')
+    [string]$Version = '1.4.0',
+    [string]$OutDir = (Join-Path (Split-Path $PSScriptRoot -Parent) 'dist'),
+    # Sign the setup with a certificate from this account's stores. The matching
+    # thumbprint must then be pinned in src\guardian.ps1 ($PINNED_THUMBPRINT),
+    # or every client refuses the update it downloads.
+    [string]$CertThumbprint = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -35,7 +39,7 @@ if (-not (Test-Path (Join-Path $here 'assets\potatoguard.png'))) { throw 'assets
 $payload = @(
     'install\install.ps1', 'install\install-admin.ps1', 'install\uninstall.ps1',
     'src\guardian.ps1', 'src\guardian-admin.ps1',
-    'src\start.vbs', 'src\rescue.vbs', 'src\watchdog.ps1', 'src\watchdog.vbs',
+    'src\start.vbs', 'src\rescue.vbs', 'src\watchdog.ps1', 'src\watchdog.vbs', 'src\system-relief.ps1',
     'assets\potatoguard.ico', 'assets\potatoguard.png', 'README.md', 'CHANGELOG.md', 'docs\SPEC.md', 'LICENSE'
 )
 $textExt = @('.ps1', '.vbs', '.md', '.txt', '.lic')
@@ -597,4 +601,19 @@ if (-not (Test-Path $exe)) { throw 'csc reported success but produced no EXE' }
 $size = (Get-Item $exe).Length
 "setup written: $exe"
 "payload files: $count ($($textNames.Count) text, $($binNames.Count) binary)"
+
+# Code signing (FR-33). Unsigned is the current state: SmartScreen may ask, and
+# a pinned thumbprint would refuse the update. With a certificate, the same
+# certificate has to be pinned in the guardian, or clients reject what they get.
+if ($CertThumbprint) {
+    $cert = Get-ChildItem Cert:\CurrentUser\My, Cert:\LocalMachine\My -ErrorAction SilentlyContinue |
+        Where-Object { $_.Thumbprint -eq $CertThumbprint } | Select-Object -First 1
+    if (-not $cert) { throw "no certificate with thumbprint $CertThumbprint is in this account's certificate stores" }
+    $sig = Set-AuthenticodeSignature -FilePath $exe -Certificate $cert -HashAlgorithm SHA256 `
+        -TimestampServer 'http://timestamp.digicert.com'
+    if ($sig.Status -ne 'Valid') { throw "signing failed: $($sig.Status) $($sig.StatusMessage)" }
+    "signed with $($cert.Subject) ($CertThumbprint)"
+} else {
+    'not signed: pass -CertThumbprint <thumbprint> to sign this setup'
+}
 "size: $size bytes ($([Math]::Round($size / 1KB, 1)) KB)"

@@ -7,22 +7,22 @@
 #
 # The live guardian is installed for the signed-in user and never needs administrator rights.
 # The admin part asks for administrator approval once.
+#
+# Two safety rules this installer follows (FR-33):
+#   * the new files are staged and checked before the running guardian is
+#     touched, so a copy that dies half way leaves the old install working;
+#   * after the swap it waits for a real heartbeat from the new version, and puts
+#     the previous files back if one does not arrive.
 param([switch]$NoAdminPart, [switch]$NoUpdatePause, [switch]$WeekendUpdates)
 
 $ErrorActionPreference = 'Stop'
-$here = $PSScriptRoot
-$dir  = Join-Path $env:ProgramData 'PCGuardian'
-$task = 'PC Guardian'
+$here  = $PSScriptRoot
+$dir   = Join-Path $env:ProgramData 'PCGuardian'
+$task  = 'PC Guardian'
+$stage = Join-Path $dir 'staging'
+$prev  = Join-Path $dir 'previous'
+$files = 'guardian.ps1', 'start.vbs', 'rescue.vbs', 'watchdog.ps1', 'watchdog.vbs', 'potatoguard.ico', 'system-relief.ps1'
 
-# ---- live guardian (per user, unelevated) --------------------------------
-# Installing replaces these scripts. Stop the tasks from firing mid-copy, or a
-# wscript run can land on a half-replaced file and show a modal error.
-Disable-ScheduledTask -TaskName 'PC Guardian' -ErrorAction SilentlyContinue | Out-Null
-Disable-ScheduledTask -TaskName 'PC Guardian Watchdog' -ErrorAction SilentlyContinue | Out-Null
-
-New-Item -ItemType Directory -Force -Path $dir | Out-Null
-# The setup EXE reads these markers to drive its progress bar.
-'>> [1/5] Copying the guardian files'
 # The setup package is flat (everything beside this script); the repository
 # keeps the same files in src\ and assets\. Either works.
 function Src($name) {
@@ -32,9 +32,63 @@ function Src($name) {
     }
     throw "$name is missing from the package"
 }
-foreach ($f in 'guardian.ps1', 'start.vbs', 'rescue.vbs', 'watchdog.ps1', 'watchdog.vbs', 'potatoguard.ico') {
-    Copy-Item (Src $f) $dir -Force
+
+# Did the guardian that we just started report in? The heartbeat file holds an
+# ISO timestamp written by the live process, so this answers "is the new version
+# actually running" rather than "was a task registered" (FR-14, FR-33).
+function Test-GuardianBeat($beatFile, $since, $timeoutSeconds) {
+    $deadline = (Get-Date).AddSeconds($timeoutSeconds)
+    while ((Get-Date) -lt $deadline) {
+        if (Test-Path $beatFile) {
+            try {
+                $t = [datetime]::Parse((Get-Content $beatFile -Raw).Trim())
+                if ($t -gt $since) { return $true }
+            } catch {}
+        }
+        Start-Sleep -Seconds 1
+    }
+    return $false
 }
+
+# Put the files from the previous install back and report how many moved.
+function Restore-Previous($dir, $prev, $files) {
+    $back = 0
+    foreach ($f in @($files)) {
+        $p = Join-Path $prev $f
+        if (Test-Path $p) { Copy-Item $p $dir -Force; $back++ }
+    }
+    return $back
+}
+
+New-Item -ItemType Directory -Force -Path $dir | Out-Null
+
+# ---- stage first, so a failure here changes nothing -----------------------
+'>> [1/5] Copying the guardian files'
+if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $stage | Out-Null
+foreach ($f in $files) { Copy-Item (Src $f) $stage -Force }
+foreach ($f in $files) {
+    if (-not (Test-Path (Join-Path $stage $f))) { throw "$f did not copy; the guardian was not changed" }
+}
+
+# Keep the version that is running now, so it can be put back.
+if (Test-Path (Join-Path $dir 'guardian.ps1')) {
+    if (Test-Path $prev) { Remove-Item -LiteralPath $prev -Recurse -Force }
+    New-Item -ItemType Directory -Force -Path $prev | Out-Null
+    foreach ($f in $files) {
+        $p = Join-Path $dir $f
+        if (Test-Path $p) { Copy-Item $p $prev -Force }
+    }
+}
+
+# ---- live guardian (per user, unelevated) --------------------------------
+# Installing replaces these scripts. Stop the tasks from firing mid-copy, or a
+# wscript run can land on a half-replaced file and show a modal error.
+Disable-ScheduledTask -TaskName 'PC Guardian' -ErrorAction SilentlyContinue | Out-Null
+Disable-ScheduledTask -TaskName 'PC Guardian Watchdog' -ErrorAction SilentlyContinue | Out-Null
+
+foreach ($f in $files) { Copy-Item (Join-Path $stage $f) $dir -Force }
+Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
 
 # stop a copy that is already running, so the new one takes over
 Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
@@ -54,9 +108,34 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
     -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable -MultipleInstances IgnoreNew
 Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $settings -Force `
     -Description 'PotatoGuard: keeps this PC responsive. Log: %ProgramData%\PCGuardian\guardian.log' | Out-Null
-Start-ScheduledTask -TaskName $task
-"Live guardian installed and started. Log: $dir\guardian.log"
 
+$beat = Join-Path $dir 'heartbeat.txt'
+$startedAt = Get-Date
+Start-ScheduledTask -TaskName $task
+
+# The new version must prove it is alive: a registered task proves nothing.
+if (-not (Test-GuardianBeat $beat $startedAt 60)) {
+    if (Test-Path $prev) {
+        # Stop the attempt first: with MultipleInstances IgnoreNew a half-started
+        # new process would keep the previous version from being started.
+        Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
+            Where-Object { $_.CommandLine -match 'PCGuardian\\guardian\.ps1' } |
+            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        $n = Restore-Previous $dir $prev $files
+        "The new version did not start within 60 seconds: put the previous version back ($n files) and started it."
+        try {
+            Add-Content -Path (Join-Path $dir 'guardian.log') -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') +
+                "  update: the new version did not start; rolled back to the previous version ($n files)")
+        } catch {}
+        Start-ScheduledTask -TaskName $task
+        $rolledBack = $true
+    } else {
+        "The guardian did not report a heartbeat within 60 seconds. Log: $dir\guardian.log"
+        exit 1
+    }
+} else {
+    "Live guardian installed and started. Log: $dir\guardian.log"
+}
 # ---- watchdog: restarts the guardian if it ever hangs or dies (FR-14) ----
 '>> [3/5] Adding the watchdog'
 $wdAction   = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "//B `"$(Join-Path $dir 'watchdog.vbs')`""
@@ -82,16 +161,41 @@ try {
 } catch { "Start Menu shortcut not created: $($_.Exception.Message)" }
 
 # ---- admin part (services, telemetry tasks, Windows Update pause) --------
-if ($NoAdminPart) { '>> [5/5] Service changes skipped'; 'Admin part skipped.'; exit 0 }
+$pending  = Join-Path $dir 'admin-pending.txt'
+$pf       = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
+$installed = Join-Path $pf 'PCGuardian\guardian-admin.ps1'
+if ($NoAdminPart) {
+    '>> [5/5] Service changes skipped'
+    # An update that skips the admin part must still be able to apply a release
+    # that changed the service settings (FR-32). Compare what is installed with
+    # what this package carries, and leave a marker the tray item clears.
+    $same = $false
+    if (Test-Path $installed) {
+        try {
+            $same = ((Get-FileHash $installed -Algorithm SHA256).Hash -eq
+                     (Get-FileHash (Src 'guardian-admin.ps1') -Algorithm SHA256).Hash)
+        } catch { $same = $false }
+    }
+    if ($same) {
+        Remove-Item -LiteralPath $pending -Force -ErrorAction SilentlyContinue
+        'Admin part skipped; the service settings on this PC are already current.'
+    } else {
+        Set-Content -Path $pending -Value 'This version carries service changes that need administrator approval. Right-click the tray icon and choose Apply updated system settings.'
+        'Admin part skipped; this version carries service changes, and the tray menu now offers to apply them.'
+    }
+    if ($rolledBack) { exit 1 }
+    exit 0
+}
 '>> [5/5] Applying the service changes'
+Remove-Item -LiteralPath $pending -Force -ErrorAction SilentlyContinue
 $adminArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $here 'install-admin.ps1')`""
 if ($NoUpdatePause) { $adminArgs += ' -NoUpdatePause' }
 if ($WeekendUpdates) { $adminArgs += ' -WeekendUpdates' }
 try {
     Start-Process powershell.exe -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList $adminArgs
-    $pf = if ($env:ProgramW6432) { $env:ProgramW6432 } else { $env:ProgramFiles }
     & (Join-Path $pf 'PCGuardian\guardian-admin.ps1') -List
 } catch {
     "Admin part not installed: $($_.Exception.Message)"
     exit 1
 }
+if ($rolledBack) { exit 1 }

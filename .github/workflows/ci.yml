@@ -1,0 +1,21 @@
+name: CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run the tests
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tests/guardian.tests.ps1
+
+      - name: Build the setup program
+        shell: powershell
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File tools/make-installer.ps1

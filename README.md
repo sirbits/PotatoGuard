@@ -308,6 +308,28 @@ In every case the guardian first lifts its own limits on the stuck program, and 
   </tr>
 </table>
 
+### When the disk is busy instead
+
+Disk use is measured every ten seconds. When it stays above 90%, memory releases
+pause: emptying programs while the disk is already saturated only makes every
+read and write queue behind them. A real memory emergency still acts. While you
+are away, the program using the disk is named in the log.
+
+### Memory Windows holds
+
+Defender, Office ClickToRun and the system services run as SYSTEM, where the live
+guardian can never reach. Their total is measured every 30 seconds, and from
+350 MB the tray menu shows **Free X MB held by Windows (admin)**. Choosing it asks
+Windows for permission once and releases the working sets of the largest of them.
+Nothing is closed, no setting changes, and declining changes nothing.
+
+### A report instead of a promise
+
+Once a week the guardian writes a few plain lines to the log and to `report.txt`:
+how many memory releases ran, how much they freed, how often a program was left
+alone after taking its memory back, and how long a tick takes. **Weekly report**
+in the tray menu opens it. Nothing is sent anywhere.
+
 ### Its own cost
 
 One process scan per tick is shared by every check, every pass is time-bounded, and hang checks never block. The guardian runs at low priority and steps up only while the PC is in trouble, so it can neither cause a stutter nor be starved when it is needed. It only ever shows tray notifications, never a window of its own.
@@ -365,6 +387,14 @@ PotatoGuard keeps itself current, so you never have to watch the download page.
   <tr valign="top">
     <td><strong>If it does not match</strong></td>
     <td>Nothing is run. The file is deleted and the release page opens, so the decision stays yours.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>If it will not start</strong></td>
+    <td>The installer keeps the version you have and puts it back if the new one does not report in within a minute.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>Signed releases</strong></td>
+    <td>A release can be signed. Once its certificate is pinned, any setup not signed by it is refused before it is run, not after.</td>
   </tr>
 </table>
 
@@ -497,7 +527,14 @@ The setup keeps a readable copy of every script, so this works long after the do
 powershell -ExecutionPolicy Bypass -File "$env:LOCALAPPDATA\PotatoGuard\setup\uninstall.ps1"
 ```
 
-Every service, task and setting goes back to what it was, from the record kept when PotatoGuard first ran.
+Every service, task, registry value and radio state goes back to what it was, from the record kept when PotatoGuard first ran, and the services that were running before are started again. It then removes its scheduled tasks, its shortcut, the downloaded update and all three of its folders, so nothing by PotatoGuard is left on the PC. At the end it checks each of those places and lists anything still there instead of claiming success.
+
+```powershell
+powershell -ExecutionPolicy Bypass -File uninstall.ps1 -DryRun     # print the plan, change nothing
+powershell -ExecutionPolicy Bypass -File uninstall.ps1 -KeepData   # keep the log and lists for a bug report
+```
+
+The setup asks for administrator approval once, for the service and registry part. If you decline it, the uninstall says so plainly and names what is still in place; run the script again from an administrator PowerShell to finish.
 
 ## Antivirus and SmartScreen
 
@@ -547,6 +584,10 @@ Only a code-signing certificate removes the warning for everyone.
     <td><code>docs\</code></td>
     <td><a href="docs/SPEC.md">SPEC.md</a>: requirements, safety rules, performance budget and traceability</td>
   </tr>
+  <tr valign="top">
+    <td><code>tests\</code></td>
+    <td>The test suite: the guardian's own rules, the installer's rollback, and version and specification consistency</td>
+  </tr>
 </table>
 
 Build the setup program with the C# compiler that ships with Windows. The result is `dist\PotatoGuard-Setup.exe`.
@@ -559,6 +600,14 @@ Run the self-test. It re-runs the tray **Restart** path against its own probe wi
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File tools\selftest.ps1
+```
+
+Run the test suite. It needs no framework: it pulls the rules out of the real
+scripts, checks them against fixed cases, and prints one PASS or FAIL line per
+check. CI runs it, and builds the setup, on every push.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File tests\guardian.tests.ps1
 ```
 
 ## License

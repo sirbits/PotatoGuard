@@ -1,5 +1,49 @@
 # Changelog
 
+## 1.4.0 - 2026-12-05
+
+Seven weaknesses found in a review of 1.3.0 are addressed. Nothing is done for
+you that you did not ask for: every administrator action is a menu item, and
+every action ends in a Windows consent prompt you can refuse.
+
+- **Memory Windows holds is now visible and reachable.** The programs Windows
+  runs as SYSTEM (Defender, Office ClickToRun, services) hold a large part of
+  the memory of a busy PC, and an unelevated guardian can never release it. That
+  total is now measured every 30 s and, from 350 MB, the tray shows *Free X MB
+  held by Windows (admin)*. Choosing it asks for approval once and releases the
+  working sets of the largest such programs. Nothing is closed, no setting
+  changes, and declining changes nothing.
+- **Learning is per process, not per name.** One busy browser tab used to put
+  every process of that browser off-limits for up to two hours. Each process now
+  earns its own backoff, and records for processes that have exited are dropped.
+- **A saturated disk is respected.** Disk busy is sampled every 10 s; at 90% for
+  two samples in a row, memory releases, idle reclamation and rescue-ladder
+  trims pause, because each of them queues behind the disk it is meant to
+  relieve. A memory emergency still acts, and the busiest program is named in
+  the log while you are away.
+- **Updates can be rolled back and signed.** The installer stages and checks
+  every file before it stops the running guardian, keeps the previous version,
+  and puts it back if the new one reports no heartbeat within 60 s. Releases can
+  be signed with a certificate; once its thumbprint is pinned, any other setup
+  is refused like a bad digest.
+- **The admin part catches up after an update.** When a release changes the
+  service settings, the updater - which still never asks for approval by itself
+  - leaves a marker, and the tray menu offers to apply them on a click.
+- **A weekly report.** Once every seven days the counters kept anyway become a
+  few plain sentences in the log and in `report.txt`: release passes, MB, times
+  a program was left alone, tick cost. The tray menu opens it.
+- **Uninstall leaves nothing behind.** It now removes all three of its folders
+  (data, unpacked setup, administrator part), the SYSTEM task, the shortcut and
+  any downloaded update, and it starts the services that were running before
+  instead of leaving them stopped. The guardian records the one change it makes
+  to the machine itself - switching Bluetooth off - so uninstall can switch it
+  back on. At the end it checks each place and lists anything still there rather
+  than claiming success. `-DryRun` prints the plan; `-KeepData` keeps the log.
+- **Tests, and CI.** `tests\guardian.tests.ps1` checks the rules the guardian
+  enforces (backoff, pressure classes, trend, update trust, weekly report,
+  installer rollback) plus version and spec consistency, with no framework to
+  install. `.github/workflows/ci.yml` runs it and builds the setup on every push.
+
 ## 1.3.0 - 2026-12-05
 
 It now tells you when there is a newer version.

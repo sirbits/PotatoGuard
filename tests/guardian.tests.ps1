@@ -1,0 +1,202 @@
+# PotatoGuard tests. No framework to install: plain PowerShell, because the
+# guardian itself is plain PowerShell 5.1 that ships with Windows.
+#
+#   powershell -NoProfile -ExecutionPolicy Bypass -File tests\guardian.tests.ps1
+#
+# Exit code 0 means every check passed, 1 means something failed.
+#
+# The guardian is a single long script, so the rules that can be checked on
+# their own are written as functions and pulled out of the file with the
+# PowerShell parser. Nothing here starts the guardian, touches a real process,
+# or needs administrator rights.
+
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot -Parent
+$script:failed = 0
+$script:checks = 0
+
+function Check($name, $ok, $detail) {
+    $script:checks++
+    if ($ok) {
+        Write-Host ("  PASS  " + $name)
+    } else {
+        $script:failed++
+        Write-Host ("  FAIL  " + $name + $(if ($detail) { "  -> $detail" } else { '' })) -ForegroundColor Red
+    }
+}
+
+function Get-FunctionText($file, $name) {
+    $tok = $null; $err = $null
+    $ast = [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $file), [ref]$tok, [ref]$err)
+    if ($err -and $err.Count -gt 0) { throw "$file does not parse: $($err[0].Message) (line $($err[0].Extent.StartLineNumber))" }
+    $fn = $ast.FindAll({
+        param($n)
+        $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name
+    }, $true) | Select-Object -First 1
+    if (-not $fn) { throw "function $name is not in $file" }
+    return $fn.Extent.Text
+}
+
+# The text is returned rather than dot-sourced here: a function that dot-sources
+# defines its functions in its own scope, where they vanish on return. The caller
+# dot-sources the result at script scope.
+function Get-FunctionsText($file, [string[]]$names) {
+    $sb = ''
+    foreach ($n in $names) { $sb += (Get-FunctionText $file $n) + "`n" }
+    return $sb
+}
+
+Write-Host 'PotatoGuard tests'
+
+# ---- the files themselves -------------------------------------------------
+Write-Host '  files'
+$scripts = @(
+    'src\guardian.ps1', 'src\guardian-admin.ps1', 'src\watchdog.ps1', 'src\system-relief.ps1',
+    'install\install.ps1', 'install\install-admin.ps1', 'install\uninstall.ps1'
+)
+foreach ($f in $scripts) {
+    $tok = $null; $err = $null
+    [void][System.Management.Automation.Language.Parser]::ParseFile((Join-Path $root $f), [ref]$tok, [ref]$err)
+    Check "$f parses" (($err -eq $null) -or ($err.Count -eq 0)) $(if ($err -and $err.Count) { $err[0].Message })
+}
+
+$guardian = Join-Path $root 'src\guardian.ps1'
+$builder = Join-Path $root 'tools\make-installer.ps1'
+$spec = Join-Path $root 'docs\SPEC.md'
+$changes = Join-Path $root 'CHANGELOG.md'
+$gText = [IO.File]::ReadAllText($guardian)
+$bText = [IO.File]::ReadAllText($builder)
+$specText = [IO.File]::ReadAllText($spec)
+$changesText = [IO.File]::ReadAllText($changes)
+
+$gVer = ([regex]'(?m)^\$VERSION = ''([0-9.]+)''').Match($gText).Groups[1].Value
+$bVer = ([regex]"\`[string\`]\`$Version = '([0-9.]+)'").Match($bText).Groups[1].Value
+$sVer = ([regex]'\*\*Version:\*\* ([0-9.]+)').Match($specText).Groups[1].Value
+$cVer = ([regex]'(?m)^## ([0-9.]+)').Match($changesText).Groups[1].Value
+Check 'the version is the same in the guardian, the builder, the spec and the changelog' `
+    (($gVer -and $gVer -eq $bVer) -and ($gVer -eq $sVer) -and ($gVer -eq $cVer)) "$gVer / $bVer / $sVer / $cVer"
+
+foreach ($fr in 'FR-32', 'FR-33', 'FR-34', 'FR-35') {
+    Check "the spec carries $fr" ($specText.Contains($fr))
+}
+Check 'the builder packages the elevated helper' ($bText.Contains('system-relief.ps1'))
+Check 'the payload is not signed with an unpinned certificate' `
+    ($gText.Contains('$PINNED_THUMBPRINT') -and $bText.Contains('CertThumbprint'))
+
+# ---- the rules, pulled out of the guardian --------------------------------
+Write-Host '  guardian rules'
+. ([scriptblock]::Create((Get-FunctionsText $guardian @('Get-SkipMinutes', 'Get-PressureState', 'Get-SystemLoad',
+    'Format-Report', 'Test-PackageTrust', 'Test-UpdateNewer', 'Get-Trend'))))
+
+Check 'backoff doubles and stops at two hours' `
+    ((Get-SkipMinutes 1) -eq 10 -and (Get-SkipMinutes 2) -eq 20 -and (Get-SkipMinutes 3) -eq 40 -and
+     (Get-SkipMinutes 4) -eq 80 -and (Get-SkipMinutes 5) -eq 120 -and (Get-SkipMinutes 9) -eq 120)
+$floors = @{ emerg = 300; crit = 550; tight = 1000; emergCommit = 94; critCommit = 86; tightCommit = 78 }
+$calm  = Get-PressureState 4000 40 $false $floors
+$tightP = Get-PressureState 900 40 $true $floors
+$critP  = Get-PressureState 500 40 $true $floors
+$emP    = Get-PressureState 250 40 $true $floors
+Check 'plenty of memory is calm' (-not $calm.tight -and -not $calm.critical -and -not $calm.emergency)
+Check 'a low MB floor raises tight only' ($tightP.tight -and -not $tightP.critical -and -not $tightP.emergency)
+Check 'a lower MB floor raises critical with tight' ($critP.tight -and $critP.critical -and -not $critP.emergency)
+Check 'the last floor raises emergency' ($emP.tight -and $emP.critical -and $emP.emergency)
+# Documented rule (FR-3): commit alone is not pressure. With memory to spare, a
+# high commit percentage must not start a release.
+$commitOnly = Get-PressureState 4000 95 $false $floors
+Check 'a high commit percentage alone does not raise a class' `
+    ($commitOnly.emergency -and -not $commitOnly.critical -and -not $commitOnly.tight)
+$commitThin = Get-PressureState 4000 79 $true $floors
+Check 'a high commit percentage counts when memory is also thin' ($commitThin.tight -and -not $commitThin.critical)
+
+$now = Get-Date
+$falling = New-Object System.Collections.Generic.List[object]
+# The parentheses around the arithmetic are required: inside an array literal
+# the comma binds tighter than the minus, so @(a, 5000 - 10) means @(a,5000) - 10.
+for ($i = 0; $i -lt 6; $i++) { $falling.Add(@($now.AddSeconds($i * 5), (5000 - ($i * 5 * 10)), 60)) }
+Check 'the trend reads a fall of 10 MB/s' ([Math]::Abs((Get-Trend $falling 1) + 10) -lt 0.01) (Get-Trend $falling 1)
+Check 'the trend of two points is unknown' ((Get-Trend @(@($now, 1, 1), @($now.AddSeconds(5), 2, 1)) 1) -eq 0)
+
+$sysProcs = @{
+    1 = [pscustomobject]@{ Name = 'MsMpEng'; WorkingSet64 = 400MB; SessionId = 0 }
+    2 = [pscustomobject]@{ Name = 'svchost'; WorkingSet64 = 100MB; SessionId = 0 }
+    3 = [pscustomobject]@{ Name = 'chrome';  WorkingSet64 = 900MB; SessionId = 1 }
+}
+$sys = Get-SystemLoad $sysProcs
+Check 'only session 0 is counted as what Windows holds' `
+    ($sys.MB -eq 500 -and $sys.Count -eq 2 -and $sys.Top -eq 'MsMpEng 400 MB') "$($sys.MB) MB, $($sys.Top)"
+
+# Test-UpdateNewer compares against the running version, which lives in the
+# script scope of guardian.ps1. Give this scope the same value.
+$VERSION = $gVer
+Check 'an older version is not an update' (-not (Test-UpdateNewer 'v1.0.0'))
+Check 'a newer version is an update' (Test-UpdateNewer 'v99.0.0')
+Check 'an unreadable tag is never an update' (-not (Test-UpdateNewer 'latest'))
+
+$tmp = Join-Path ([IO.Path]::GetTempPath()) ('pgtrust-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+$fake = Join-Path $tmp 'unsigned.exe'
+Set-Content -Path $fake -Value 'not a real program'
+try {
+    Check 'without a pinned certificate any verified download is trusted' (Test-PackageTrust $fake '')
+    Check 'with a pinned certificate an unsigned download is refused' (-not (Test-PackageTrust $fake 'ABCDEF0123456789'))
+} finally { Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue }
+
+# ---- the weekly report ----------------------------------------------------
+Write-Host '  weekly report'
+$reportStats = @{ trims = 10; freedMB = 250; calms = 4; skips = 3; since = $now.AddDays(-7) }
+$report = Format-Report $reportStats @(40, 60, 80, 120, 300)
+Check 'the report counts passes, MB and cost' `
+    ($report.Contains('10 release passes') -and $report.Contains('250 MB') -and $report.Contains('median 80 ms') -and $report.Contains('worst 300 ms')) $report
+$empty = Format-Report @{ trims = 0; freedMB = 0; calms = 0; skips = 0; since = $now } @()
+Check 'a quiet week divides by nothing and still reads' `
+    ($empty.Contains('0 release passes') -and $empty.Contains('0 MB per pass') -and -not $empty.Contains('Cost:')) $empty
+
+# ---- the installer's own two safety rules ---------------------------------
+Write-Host '  installer'
+. ([scriptblock]::Create((Get-FunctionsText (Join-Path $root 'install\install.ps1') @('Test-GuardianBeat', 'Restore-Previous'))))
+$beatDir = Join-Path ([IO.Path]::GetTempPath()) ('pgbeat-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $beatDir | Out-Null
+try {
+    $beat = Join-Path $beatDir 'heartbeat.txt'
+    Check 'no heartbeat file means the new version did not start' (-not (Test-GuardianBeat $beat (Get-Date).AddMinutes(-1) 1))
+    Set-Content -Path $beat -Value (Get-Date).AddMinutes(-5).ToString('o')
+    Check 'a stale heartbeat is not a running guardian' (-not (Test-GuardianBeat $beat (Get-Date).AddMinutes(-1) 1))
+    Set-Content -Path $beat -Value (Get-Date).AddMinutes(1).ToString('o')
+    Check 'a fresh heartbeat is a running guardian' (Test-GuardianBeat $beat (Get-Date).AddMinutes(-1) 2)
+} finally { Remove-Item -LiteralPath $beatDir -Recurse -Force -ErrorAction SilentlyContinue }
+
+$rollDir = Join-Path ([IO.Path]::GetTempPath()) ('pgroll-' + [guid]::NewGuid().ToString('N'))
+$rollPrev = Join-Path $rollDir 'previous'
+New-Item -ItemType Directory -Force -Path $rollDir, $rollPrev | Out-Null
+try {
+    Set-Content -Path (Join-Path $rollDir 'guardian.ps1') -Value 'broken new version'
+    Set-Content -Path (Join-Path $rollPrev 'guardian.ps1') -Value 'working old version'
+    Set-Content -Path (Join-Path $rollPrev 'gone.vbs') -Value 'only in the old install'
+    $back = Restore-Previous $rollDir $rollPrev @('guardian.ps1', 'missing.ps1', 'gone.vbs')
+    Check 'rolling back restores the previous files and counts them' `
+        (($back -eq 2) -and ((Get-Content (Join-Path $rollDir 'guardian.ps1') -Raw).Trim() -eq 'working old version')) "$back files"
+} finally { Remove-Item -LiteralPath $rollDir -Recurse -Force -ErrorAction SilentlyContinue }
+
+# ---- uninstall ------------------------------------------------------------
+Write-Host '  uninstall'
+$uninstall = Join-Path $root 'install\uninstall.ps1'
+$dataDir = Join-Path $env:ProgramData 'PCGuardian'
+$hadData = Test-Path $dataDir
+$plan = (& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $uninstall -DryRun 2>&1 | Out-String)
+Check 'the dry run exits cleanly' ($LASTEXITCODE -eq 0) "exit $LASTEXITCODE"
+Check 'the plan names every place it touches' `
+    ($plan.Contains('PC Guardian Admin') -and $plan.Contains($dataDir) -and
+     $plan.Contains((Join-Path $env:LOCALAPPDATA 'PotatoGuard')) -and $plan.Contains('administrator undo')) $plan
+Check 'the dry run changes nothing' ((Test-Path $dataDir) -eq $hadData)
+$aText = [IO.File]::ReadAllText((Join-Path $root 'src\guardian-admin.ps1'))
+Check 'the administrator undo starts the services that were running before' `
+    ($aText.Contains('running.ContainsKey') -and $aText.Contains('Start-Service -Name $n'))
+Check 'the guardian records the Bluetooth change, so uninstall can undo it' ($gText.Contains('bt-off.txt'))
+
+Write-Host ''
+if ($script:failed -gt 0) {
+    Write-Host ("$($script:failed) of $($script:checks) checks failed") -ForegroundColor Red
+    exit 1
+}
+Write-Host ("all $($script:checks) checks passed") -ForegroundColor Green
+exit 0

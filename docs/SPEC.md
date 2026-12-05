@@ -1,6 +1,6 @@
 # PotatoGuard - Specification
 
-**Version:** 1.3.0
+**Version:** 1.4.0
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -35,6 +35,10 @@ requirement is checked.
   FR-31, which sends nothing but the guardian's own version.
 - It does not replace antivirus or Windows Update policy beyond the documented
   admin part.
+
+- **GPU, thermal and network monitoring.** No counter for them is both cheap
+  and dependable, and the tick budget is 120 ms (PB-4). Disk saturation, where
+  a free counter does exist, is covered by FR-35.
 
 ## 3. Definitions
 
@@ -335,6 +339,71 @@ update never requests elevation; the files under `%ProgramData%\PCGuardian`,
 addresses ever contacted are this repository's release feed and its release
 asset, and the only data sent is the guardian's own version.
 
+### FR-32 - What Windows itself holds
+The programs in session 0 (Defender, Office ClickToRun, services) hold a large
+part of the memory of a busy PC, and an unelevated program cannot release it.
+The guardian measures that total from the tick's own process snapshot once a
+minute. From 350 MB the tray menu shows *Free X MB held by Windows (admin)*.
+Choosing it starts `system-relief.ps1` with `Verb RunAs`, which empties the
+working sets of at most twelve session-0 programs of 40 MB or more and never
+touches a system-critical name. It closes nothing and changes no setting.
+Declining the Windows prompt changes nothing and is logged once.
+**Acceptance:** nothing is ever started without a click; no elevation prompt
+appears on its own; the critical list is never trimmed; the item appears and
+disappears with the measurement.
+
+### FR-33 - Rollback and signature
+The installer stages and checks every file before it stops the running guardian,
+keeps the previous files in `previous\`, and, after starting the new version,
+waits up to 60 s for a heartbeat later than the start. If none arrives it
+restores the previous files, starts them, logs the rollback and reports failure.
+Releases may be signed: `make-installer.ps1 -CertThumbprint` signs the setup, and
+`$PINNED_THUMBPRINT` in the guardian makes a setup that is not validly signed by
+that certificate a rejection, exactly like a size or hash mismatch.
+**Acceptance:** a failed copy leaves the old install running and registered; a
+new version that reports no heartbeat is replaced by the previous one; while a
+thumbprint is pinned, an unsigned or differently signed setup is never executed;
+with no thumbprint the published size and SHA-256 remain the whole test.
+
+### FR-34 - Weekly self-report
+Counters the loop already keeps (release passes, MB released, times background
+programs were stepped down, times a program was left alone after taking its
+memory back) and the cost of the last 240 ticks become a plain-text report every
+seven days, written to the log and appended to `report.txt`. The tray menu opens
+it.
+**Acceptance:** the report appears once a week and at no other time; it is
+built from existing counters and sends nothing; the counters reset after it; a
+quiet week still produces a readable report.
+
+### FR-35 - Disk storm
+Disk busy is sampled every 10 s from the LogicalDisk `% Idle Time` performance
+counter, never on a tick that already ran long. The counter is built on a
+background thread, because starting the performance provider costs seconds
+(measured 5.4 s) and the CIM equivalent cost 300 ms on every call; a sample
+costs nothing once it exists, and returns nothing at all until it does. Two consecutive samples at 90% or more suspend
+memory releases, idle reclamation and the rescue ladder's trims, because each
+queues behind the disk it is meant to relieve; an emergency still acts. While
+suspended, the busiest program is named at most once every ten minutes and only
+while the user is away.
+**Acceptance:** no release, idle pass or update check runs while suspended; the
+diagnostic costs at most one WMI query per ten minutes; a missing counter
+disables the feature silently and is not retried; an emergency overrides the
+suspension.
+
+### FR-36 - Complete removal
+`uninstall.ps1` stops every process of the program, unregisters its scheduled
+tasks, removes its shortcuts, restores the administrator part's changes (service
+start types, disabled tasks, registry values) and starts the services that were
+running before, switches Bluetooth back on if the guardian switched it off, and
+deletes `%ProgramData%\PCGuardian`, `%LOCALAPPDATA%\PotatoGuard` and
+`%ProgramFiles%\PCGuardian`. It then checks each of those places and reports
+anything left instead of claiming success.
+**Acceptance:** after a normal uninstall none of the three folders, either user
+task or the shortcut exists; the administrator changes are undone and services
+that were running before are running again; a refused approval is reported as
+residue, never passed over; `-DryRun` prints the plan and changes nothing;
+`-KeepData` keeps only the data folder.
+
 ## 6. Safety requirements
 
 - **SR-1** Never terminate a user application, except the shell per FR-10 and a
@@ -342,18 +411,29 @@ asset, and the only data sent is the guardian's own version.
   Idle helper processes per FR-30 are not user applications.
 - **SR-2** The live guardian never changes a system setting or registry value.
 - **SR-3** Every admin change is recorded first and is reversible.
-- **SR-4** The live guardian never requests elevation.
+- **SR-4** The live guardian never requests elevation on its own. The two tray
+  items that need an administrator (FR-32) end in a Windows consent prompt the
+  user can refuse, and a refusal changes nothing.
 - **SR-5** Protected processes are never trimmed, lowered or throttled.
 - **SR-6** All actions are idempotent, so repeated passes are harmless.
 - **SR-7** No telemetry, and no personal data leaves the PC. The only outbound
   requests are the public release feed of FR-31 and, on the user's click, that
   release's setup file from this repository. They carry nothing but the
   guardian's own version, and nothing is ever executed that has not first been
-  matched against the size and SHA-256 the release publishes.
+  matched against the size and SHA-256 the release publishes, and, where a
+  certificate thumbprint is pinned, against that certificate (FR-33).
 - **SR-8** Internal maps are pruned when processes exit; memory cannot grow.
 - **SR-9** Logs and journal rotate at 200 KB.
 - **SR-10** Processes with the same name as the foreground program are
   protected along with it.
+- **SR-11** The installer never leaves the guardian stopped: a failed copy
+  changes nothing, and a new version that reports no heartbeat is rolled back.
+- **SR-12** No administrator action is taken without a click and a Windows
+  consent prompt; a refusal changes nothing and is logged once.
+- **SR-13** Removing the program restores the PC: no folder, task, shortcut,
+  service start type or running state, registry value or radio state that
+  PotatoGuard changed is left behind, and the uninstaller checks that instead
+  of assuming it.
 
 ## 7. Performance budget
 
@@ -367,6 +447,10 @@ asset, and the only data sent is the guardian's own version.
 | PB-6 | Trim work per pass is time-bounded (150 ms; 300 ms ladder; 1.2 s rescue) |
 | PB-7 | Hang checks never block: `IsHungAppWindow`, never `Process.Responding` |
 | PB-8 | Per-process CPU sampling is limited to the 40 largest background programs and bounded at 400 ms per pass |
+| PB-9 | Disk sampling at most every 10 s, skipped on a tick that already took 250 ms, and free once the counter exists: it is built on a background thread, never on the loop |
+| PB-10 | The busiest-program query at most once per 10 minutes, only during a storm and only while the user is away |
+| PB-11 | The weekly report is built from counters already kept; one integer per tick is the whole added cost |
+| PB-12 | The session-0 measurement runs at most once a minute, from the snapshot the tick already has |
 
 ## 8. Verification plan
 
@@ -378,6 +462,11 @@ asset, and the only data sent is the guardian's own version.
 | V-4 | One-shot rescue works | run `guardian.ps1 -Rescue`, inspect notice path, journal and exit |
 | V-5 | Install state | task states, running process, fresh heartbeat, installed file hashes |
 | V-6 | Journal format | every line parses as JSON with required fields |
+| V-7 | Rules and maths (backoff, pressure classes, trend, update trust, report) | `tests/guardian.tests.ps1` |
+| V-8 | Installer safety (heartbeat check, rollback copy) | `tests/guardian.tests.ps1` |
+| V-9 | Version and spec consistency | `tests/guardian.tests.ps1` |
+| V-10 | Build and tests on a clean machine | `.github/workflows/ci.yml` |
+| V-11 | Uninstall removes everything and changes nothing in a dry run | `tests/guardian.tests.ps1`, `uninstall.ps1 -DryRun` |
 
 ## 9. Traceability
 
@@ -415,16 +504,23 @@ asset, and the only data sent is the guardian's own version.
 | FR-29 | self-priority block in main loop |
 | FR-30 | `Close-IdleHelpers`, `Load-Helpers`, `$idleHelpers` |
 | FR-31 | `Get-NewestRelease`, `Test-UpdateNewer`, update block in main loop |
+| FR-32 | `Get-SystemLoad`, tray relief item, `Start-SystemRelief`, `system-relief.ps1` |
+| FR-33 | `Test-GuardianBeat`, `Restore-Previous` in `install.ps1`; `PINNED_THUMBPRINT`, `Test-PackageTrust`; `-CertThumbprint` in `make-installer.ps1` |
+| FR-34 | `$stats`, `$script:tickMs`, `Format-Report`, `Roll-Week`, `report.txt` |
+| FR-35 | `Get-DiskBusy`, `Get-TopIo`, disk block in main loop, `$script:ioStorm` |
+| FR-36 | `uninstall.ps1` (processes, tasks, shortcuts, folders, verification), `guardian-admin.ps1 -Undo` (start types, running services, registry), `bt-off.txt` |
 
 ## 9a. Repository layout
 
 | Folder | Holds |
 | --- | --- |
-| `src\` | what runs on the PC: `guardian.ps1`, `guardian-admin.ps1`, `watchdog.ps1` and the three `.vbs` launchers |
+| `src\` | what runs on the PC: `guardian.ps1`, `guardian-admin.ps1`, `watchdog.ps1`, `system-relief.ps1` and the three `.vbs` launchers |
 | `install\` | `install.ps1`, `install-admin.ps1`, `uninstall.ps1` |
 | `tools\` | `make-installer.ps1`, `make-icon.ps1`, `selftest.ps1` |
 | `assets\` | `potatoguard.ico`, `potatoguard.png` |
 | `docs\` | this specification |
+| `tests\` | the test suite, run by CI and by hand |
+| `.github\` | the CI workflow |
 | `dist\` | build output, not tracked |
 
 The setup package is flat: every file is unpacked side by side.
@@ -432,4 +528,4 @@ The setup package is flat: every file is unpacked side by side.
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **1.3.0**.
+a changelog entry. Current: **1.4.0**.

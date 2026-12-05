@@ -1,4 +1,4 @@
-# PotatoGuard 1.3.0 - self-healing, maximum-aggression mode.
+# PotatoGuard 1.4.0 - self-healing, maximum-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -31,6 +31,8 @@
 #       so trimming it only causes hard faults. Each repeat is left alone for
 #       twice as long (10 min, 20, 40 ... up to 2 h), and the record fades by
 #       one step a day, so one busy afternoon does not mark a program forever.
+#       Judged for the one process: a busy browser tab used to shelter every
+#       other process of that browser for up to two hours.
 #     * Cooldown per program: no program is trimmed twice inside 15 s, so
 #       trimming never becomes the cause of the stutter.
 #   Processor
@@ -68,6 +70,24 @@
 #       steps up only while the PC is in trouble so it cannot be starved.
 #     * 1 s tick under pressure, 8 s normally, 20 s when you are away.
 #
+#   Windows' own load
+#     * The programs Windows runs as SYSTEM (Defender, ClickToRun, services)
+#       hold memory an unelevated program cannot release. The guardian measures
+#       it, and offers one tray item that asks for administrator approval once
+#       and releases what they hold. Nothing is closed, and it is never done
+#       on its own.
+#   Disk
+#     * A saturated disk makes every release queue behind it, so releases pause
+#       while the disk is busy and resume when it is not. While you are away
+#       the busiest program is named in the log.
+#   Its own record
+#     * A weekly report in the log and in report.txt: passes, MB released,
+#       programs left alone, tick cost. It can be examined instead of believed.
+#   Updates that cannot be taken from you
+#     * A release can be signed. When a certificate thumbprint is pinned, an
+#       update not signed by it is refused. The installer keeps the previous
+#       version and puts it back if the new one does not start.
+#
 # It never ends a program you are using and never changes a setting. The one
 # exception is the Windows desktop (explorer.exe), restarted only after it has
 # already stopped responding, because that is what rescues a frozen shell.
@@ -78,13 +98,24 @@
 
 param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then exit
 
-$VERSION = '1.3.0'
+$VERSION = '1.4.0'
+# When releases are signed, put the signing certificate's thumbprint here and a
+# setup that is not signed by it is refused (FR-33). See tools\make-installer.ps1
+# -CertThumbprint. Empty: releases are not signed, and the published size and
+# SHA-256 of the download are the whole check.
+$PINNED_THUMBPRINT = ''
 $ErrorActionPreference = 'SilentlyContinue'
 $dir = Join-Path $env:ProgramData 'PCGuardian'
 $log = Join-Path $dir 'guardian.log'
 $journal = Join-Path $dir 'recovery.log'
 $hbFile = Join-Path $dir 'heartbeat.txt'
 $updateSeenFile = Join-Path $dir 'update-seen.txt'
+$reportFile = Join-Path $dir 'report.txt'
+$adminPending = Join-Path $dir 'admin-pending.txt'
+# Written when the guardian switches the Bluetooth radio off, so uninstall can
+# put it back on. It is the one change this program makes to the PC itself that
+# would otherwise outlive it.
+$btMarker = Join-Path $dir 'bt-off.txt'
 
 # One resident guardian per user; rescue has its own lock so it also works
 # while the guardian is running.
@@ -101,7 +132,7 @@ if ($Rescue) {
 # The guardian must never be the reason the PC feels slow.
 try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = 'BelowNormal' } catch {}
 
-Add-Type -TypeDefinition @'
+$pcgSource = @'
 using System;
 using System.Collections.Generic;
 using System.Text;
@@ -265,8 +296,49 @@ public static class PCG {
             return SetProcessInformation(h, 4, ref s, Marshal.SizeOf(typeof(PTS)));
         } catch { return false; }
     }
+
+    // Disk busy, 0..100, or -1 until the counter is ready (FR-35).
+    // The performance provider takes seconds to answer the first time: the
+    // constructor measured 5.4 s, and the CIM equivalent cost 300 ms on every
+    // call, which on a 2 s tick is the stutter this program exists to prevent
+    // (PB-9). So the counter is built on a background thread and a sample is
+    // free once it exists. Until then -1, and the caller simply does nothing.
+    static System.Diagnostics.PerformanceCounter diskIdle;
+    static bool diskStarting = false;
+    public static int DiskBusy() {
+        if (diskIdle == null) {
+            if (!diskStarting) {
+                diskStarting = true;
+                try {
+                    System.Threading.ThreadPool.QueueUserWorkItem(delegate {
+                        try {
+                            System.Diagnostics.PerformanceCounter c =
+                                new System.Diagnostics.PerformanceCounter("LogicalDisk", "% Idle Time", "_Total");
+                            c.NextValue();                 // warm the provider
+                            diskIdle = c;
+                        } catch {
+                            try {
+                                System.Diagnostics.PerformanceCounter c =
+                                    new System.Diagnostics.PerformanceCounter("LogicalDisk", "% Idle Time");
+                                c.NextValue();
+                                diskIdle = c;
+                            } catch { }
+                        }
+                    });
+                } catch { }
+            }
+            return -1;
+        }
+        try {
+            float idle = diskIdle.NextValue();
+            if (idle < 0) idle = 0;
+            if (idle > 100) idle = 100;
+            return 100 - (int)idle;
+        } catch { return -1; }
+    }
 }
 '@
+Add-Type -TypeDefinition $pcgSource -ReferencedAssemblies 'System.dll'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 
@@ -295,11 +367,15 @@ function Write-Journal($kind, $text) {
 $script:tray = $null
 $script:miRestart = $null
 $script:miUpdate = $null
+$script:miRelief = $null
+$script:miAdmin = $null
 $script:updateTag = ''      # newest published version found, e.g. '1.3.0'
 $script:updateUrl = ''      # its release page
 $script:restartTarget = $null
 $script:rescueRequested = $false
 $script:updateRequested = $false
+$script:reliefRequested = $false
+$script:adminRequested = $false
 
 function Initialize-Tray {
     # A permanent tray presence (FR-23). The 1.x guardian only created an icon
@@ -333,10 +409,23 @@ function Initialize-Tray {
         $script:miUpdate.Visible = $false
         $script:miUpdate.Add_Click({ $script:updateRequested = $true })
         [void]$menu.Items.Add($script:miUpdate)
+        # The one action this unelevated guardian cannot take (FR-32): Windows
+        # itself holds memory nothing here can release. Shown when it matters.
+        $script:miRelief = New-Object System.Windows.Forms.ToolStripMenuItem('Free memory held by Windows (admin)')
+        $script:miRelief.Visible = $false
+        $script:miRelief.Add_Click({ $script:reliefRequested = $true })
+        [void]$menu.Items.Add($script:miRelief)
+        # A release carried service changes the updater skipped on purpose.
+        $script:miAdmin = New-Object System.Windows.Forms.ToolStripMenuItem('Apply updated system settings (admin)')
+        $script:miAdmin.Visible = (Test-Path $adminPending)
+        $script:miAdmin.Add_Click({ $script:adminRequested = $true })
+        [void]$menu.Items.Add($script:miAdmin)
         $miLog = $menu.Items.Add('Open log')
         $miLog.Add_Click({ Start-Process notepad.exe -ArgumentList $log })
         $miJournal = $menu.Items.Add('Open recovery journal')
         $miJournal.Add_Click({ Start-Process notepad.exe -ArgumentList $journal })
+        $miReport = $menu.Items.Add('Weekly report')
+        $miReport.Add_Click({ Start-Process notepad.exe -ArgumentList $reportFile })
         [void]$menu.Items.Add('-')     # separator
         $miAbout = $menu.Items.Add("PotatoGuard $VERSION - guarding")
         $miAbout.Enabled = $false
@@ -424,8 +513,8 @@ Update-Spare $true
 
 $memLow      = @{}    # pid -> $true when the guardian lowered its memory priority ($false: refused)
 $trimCpu     = @{}    # pid -> @{ sec; at } processor time at the last release pass
-$skipUntil   = @{}    # program name -> time until which trimming it is pointless
-$retake      = @{}    # program name -> times it took its memory straight back
+$skipUntil   = @{}    # pid -> time until which trimming that process is pointless
+$retake      = @{}    # pid -> times that process took its memory straight back
 $lastTrimmed = @{}    # pid -> @{ ws = working set after trim; at = when }
 $lowered     = @{}    # pid -> priority it had before the guardian lowered it
 $ecoSet      = @{}    # pid -> $true when the guardian put it in efficiency mode
@@ -433,6 +522,10 @@ $bgMode      = @{}    # pid -> $true when it also got Windows background mode
 $cpuHist     = @{}    # pid -> @{ sec = processor seconds; at = when } at the previous look
 $script:frontBoost = @{}   # pid -> priority before the foreground boost
 $script:lastFront  = 0
+# Counters for the weekly report (FR-34). Created here because the one-shot
+# rescue, which runs before the loop, counts through the same functions.
+$stats = @{ trims = 0; freedMB = 0; calms = 0; skips = 0; day = (Get-Date).Date; since = (Get-Date) }
+$script:tickMs = New-Object System.Collections.Generic.List[int]
 
 # Tunables. These are deliberately aggressive; everything is reversible.
 $CRIT_FREE   = 900     # MB free -> critical
@@ -540,6 +633,97 @@ function Get-Trend($hist, $index) {
     return (($n * $sxy) - ($sx * $sy)) / $den
 }
 
+# How long a program that took its memory straight back is left alone (FR-4):
+# 10, 20, 40, 80 minutes, then two hours. Pure, so tests can check the rule.
+function Get-SkipMinutes($n) {
+    if ($n -lt 1) { $n = 1 }
+    return [int][Math]::Min(120, 10 * [Math]::Pow(2, $n - 1))
+}
+
+# Pressure classes (FR-3). One function instead of three inline tests, so the
+# exact rule can be read on its own and checked by the tests. $floors carries
+# the MB and percentage limits, which are scaled to this PC's RAM at load.
+function Get-PressureState($avail, $commit, $commitThin, $floors) {
+    return [pscustomobject]@{
+        emergency = ($avail -lt $floors.emerg) -or ($commit -ge $floors.emergCommit)
+        critical  = ($avail -lt $floors.crit) -or ($commit -ge $floors.critCommit -and $commitThin)
+        tight     = ($avail -lt $floors.tight) -or ($commit -ge $floors.tightCommit -and $commitThin)
+    }
+}
+
+# What Windows itself holds: the processes of session 0, which no unelevated
+# program may release (FR-32). Read from the snapshot the tick already has.
+function Get-SystemLoad($procs) {
+    # Reading SessionId costs a call per process, so only the programs big
+    # enough to matter are asked (measured 40 ms over 178 processes, ~3 ms over
+    # the large ones). The total is what Windows holds, to the nearest few MB.
+    $mb = 0; $n = 0; $best = -1; $bestName = ''
+    foreach ($p in $procs.Values) {
+        try { if ($p.WorkingSet64 -lt 40MB) { continue } } catch { continue }
+        try { if ($p.SessionId -ne 0) { continue } } catch { continue }
+        $m = [int]($p.WorkingSet64 / 1MB)
+        $mb += $m; $n++
+        if ($m -gt $best) { $best = $m; $bestName = $p.Name }
+    }
+    $top = if ($n -gt 0) { "$bestName $best MB" } else { '' }
+    return @{ MB = $mb; Count = $n; Top = $top }
+}
+
+# Disk busy, 0..100, or -1 while the counter is still being built (FR-35).
+# The work happens in the C# helper: a sample costs nothing, and the one-off
+# cost of starting the performance provider is paid on a background thread.
+function Get-DiskBusy {
+    try { return [PCG]::DiskBusy() } catch { return -1 }
+}
+
+# The program doing the most disk work right now. This costs about a second, so
+# it is only asked during a storm, while you are away, and at most every ten
+# minutes (PB-4).
+function Get-TopIo {
+    try {
+        $rows = Get-CimInstance -ClassName Win32_PerfFormattedData_PerfProc_Process -ErrorAction Stop
+        $best = -1; $name = ''
+        foreach ($r in @($rows)) {
+            if ($r.Name -eq '_Total' -or $r.Name -eq 'Idle') { continue }
+            $v = [int64]$r.IODataBytesPersec
+            if ($v -gt $best) { $best = $v; $name = ([string]$r.Name -replace '#\d+$', '') }
+        }
+        if ($best -le 0) { return '' }
+        return "$name $([int]($best / 1MB)) MB/s"
+    } catch { return '' }
+}
+
+# The weekly self-report (FR-34), from counters the loop already keeps. Plain
+# text, nothing sent anywhere. Pure, so a test can read its shape.
+function Format-Report($s, $ticks) {
+    $to = (Get-Date).ToString('yyyy-MM-dd')
+    $from = if ($s.since) { $s.since.ToString('yyyy-MM-dd') } else { $to }
+    $lines = @("PotatoGuard weekly report ($from to $to)")
+    $per = if ($s.trims -gt 0) { [int]($s.freedMB / $s.trims) } else { 0 }
+    $lines += "Memory: $($s.trims) release passes, $($s.freedMB) MB in total, $per MB per pass"
+    $lines += "Processor: background programs stepped down $($s.calms) times"
+    $lines += "Learning: $($s.skips) times a program was left alone after taking its memory back"
+    if ($ticks -and $ticks.Count -gt 0) {
+        $sorted = @($ticks | Sort-Object)
+        $mid = [int]($sorted.Count / 2)
+        $at95 = [Math]::Min($sorted.Count - 1, [int]($sorted.Count * 0.95))
+        $lines += "Cost: $($sorted.Count) ticks, median $($sorted[$mid]) ms, 95% at or under $($sorted[$at95]) ms, worst $($sorted[$sorted.Count - 1]) ms"
+    }
+    return ($lines -join "`n")
+}
+
+# Update trust (FR-33). The size and SHA-256 a release publishes prove the
+# download is intact, not that it came from us: both come from the same place.
+# A pinned certificate thumbprint is the second, independent answer.
+function Test-PackageTrust($path, $pin) {
+    if (-not $pin) { return $true }
+    try {
+        $sig = Get-AuthenticodeSignature -FilePath $path
+        if ($sig.Status -ne 'Valid' -or -not $sig.SignerCertificate) { return $false }
+        return ($sig.SignerCertificate.Thumbprint -eq $pin)
+    } catch { return $false }
+}
+
 function Trim-Background($procs, $floorMB, $deep = $false, $cooldown = $TRIM_COOLDOWN, $budgetMs = 150, $coldOnly = $false) {
     # $coldOnly: release only from programs that have done no work since the
     # last pass. Emptying a program that is working makes it read everything
@@ -577,17 +761,20 @@ function Trim-Background($procs, $floorMB, $deep = $false, $cooldown = $TRIM_COO
                 # alone (10 min, 20, 40 ... capped at 2 h), and Roll-Day
                 # forgives one step a day, so the learning follows the PC
                 # instead of condemning a program that was busy once.
-                $n = 1 + [int]$retake[$p.Name]
-                $retake[$p.Name] = $n
-                $mins = [int][Math]::Min(120, 10 * [Math]::Pow(2, $n - 1))
-                $skipUntil[$p.Name] = $now.AddMinutes($mins)
-                if ($n -gt 1) { Write-Log "$($p.Name) took its memory back again ($n times): left alone for $mins minutes" }
+                # Per process, not per program: one busy tab must not shelter
+                # every other process of the same browser.
+                $n = 1 + [int]$retake[$p.Id]
+                $retake[$p.Id] = $n
+                $mins = Get-SkipMinutes $n
+                $skipUntil[$p.Id] = $now.AddMinutes($mins)
+                $stats.skips++
+                if ($n -gt 1) { Write-Log "$($p.Name) ($($p.Id)) took its memory back again ($n times): left alone for $mins minutes" }
                 $lastTrimmed.Remove($p.Id)
                 continue
             }
             if (-not $deep -and ($now - $rec.at).TotalSeconds -lt $cooldown) { continue }
         }
-        if ($skipUntil.ContainsKey($p.Name) -and $skipUntil[$p.Name] -gt $now) { continue }
+        if ($skipUntil.ContainsKey($p.Id) -and $skipUntil[$p.Id] -gt $now) { continue }
         if ($coldOnly) {
             $cur = $p.TotalProcessorTime.TotalSeconds
             $pc = $trimCpu[$p.Id]; $trimCpu[$p.Id] = @{ sec = $cur; at = $now }
@@ -1423,6 +1610,12 @@ function Get-UpdatePackage($rel) {
         $have = (Get-FileHash -Path $file -Algorithm SHA256).Hash.ToLowerInvariant()
         if ($have -ne $want) { $ok = $false }
     }
+    # A signature, where one is pinned, is the independent answer: the digest
+    # and the file both come from the same account (FR-33).
+    if ($ok -and -not (Test-PackageTrust $file $PINNED_THUMBPRINT)) {
+        $ok = $false
+        Write-Log "update $($rel.Tag): the setup is not signed by the pinned certificate; nothing was installed"
+    }
     if (-not $ok) {
         Write-Log "update $($rel.Tag): rejected the download ($got bytes, expected $($rel.Size)); nothing was installed"
         Remove-Item $file -Force -ErrorAction SilentlyContinue
@@ -1464,6 +1657,54 @@ function Invoke-Update {
     return $true
 }
 
+# ---- the two things only an administrator can do (FR-21, FR-32) -----------
+# Both are click-only. The guardian itself never asks for approval: a consent
+# prompt appearing on its own is indistinguishable from malware, and that is a
+# line this program does not cross.
+$setupDir = Join-Path $env:LOCALAPPDATA 'PotatoGuard\setup'
+
+function Start-SystemRelief {
+    # Release what the programs Windows runs as SYSTEM hold. Nothing is closed:
+    # only their working sets are emptied, which Windows refills on demand.
+    $file = Join-Path $PSScriptRoot 'system-relief.ps1'
+    if (-not (Test-Path $file)) { $file = Join-Path $setupDir 'system-relief.ps1' }
+    if (-not (Test-Path $file)) {
+        Write-Log 'system relief: system-relief.ps1 is missing; nothing was run'
+        return $false
+    }
+    try {
+        Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ErrorAction Stop -ArgumentList @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$file`"")
+        Write-Log "system relief: started with your approval ($($script:sysMB) MB was held by Windows)"
+        return $true
+    } catch {
+        Write-Log 'system relief: administrator approval was not given; nothing was changed'
+        return $false
+    }
+}
+
+function Start-AdminRefresh {
+    # A release can carry service changes the updater deliberately skipped
+    # (-NoAdminPart). The installer then leaves admin-pending.txt beside the
+    # log, and this item applies them on your click.
+    $file = Join-Path $setupDir 'install-admin.ps1'
+    if (-not (Test-Path $file)) {
+        Write-Log 'admin settings: install-admin.ps1 is missing; nothing was applied'
+        return $false
+    }
+    try {
+        Start-Process powershell.exe -Verb RunAs -WindowStyle Hidden -ErrorAction Stop -ArgumentList @(
+            '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', "`"$file`"")
+        Remove-Item -LiteralPath $adminPending -Force -ErrorAction SilentlyContinue
+        if ($script:miAdmin) { $script:miAdmin.Visible = $false }
+        Write-Log 'admin settings: applied with your approval'
+        return $true
+    } catch {
+        Write-Log 'admin settings: administrator approval was not given; nothing was changed'
+        return $false
+    }
+}
+
 # ---- rescue ladder and one-shot rescue (FR-11, FR-12) --------------------
 $script:lastRescueNotice = [datetime]::MinValue
 
@@ -1476,7 +1717,10 @@ function Invoke-RescueLevel($level, $procs, $now, $avail, $commit, $reason) {
     $freed = 0; $calmed = 0
     $floor = if ($level -ge 2) { 40 } else { 80 }
     $cool  = if ($level -ge 2) { 8 } else { 20 }
-    $r = Trim-Background $procs $floor ($level -ge 3) $cool
+    # FR-35: while the disk is saturated a release only queues behind it, so it
+    # waits. A hard emergency still acts: memory fails faster than a disk clears.
+    $r = @(0, 0, '')
+    if ($level -ge 3 -or -not $script:ioStorm) { $r = Trim-Background $procs $floor ($level -ge 3) $cool }
     $freed += $r[1]
     if ($level -ge 2) {
         $calmed = @(Calm-Background $procs).Count
@@ -1548,8 +1792,7 @@ if ($Rescue) {
     exit 0
 }
 
-# ---- daily summary --------------------------------------------------------
-$stats = @{ trims = 0; freedMB = 0; calms = 0; day = (Get-Date).Date }
+# ---- daily and weekly summaries ------------------------------------------
 function Roll-Day($now) {
     if ($now.Date -eq $stats.day) { return }
     Write-Log ("summary for " + $stats.day.ToString('yyyy-MM-dd') + ": $($stats.trims) memory releases ($($stats.freedMB) MB in total), $($stats.calms) times background programs were stepped down")
@@ -1560,6 +1803,18 @@ function Roll-Day($now) {
         if ($v -le 1) { $retake.Remove($k) } else { $retake[$k] = $v - 1 }
     }
     $stats.trims = 0; $stats.freedMB = 0; $stats.calms = 0; $stats.day = $now.Date
+}
+
+function Roll-Week($now) {
+    # FR-34: once a week the counters become a few plain sentences, in the log
+    # and in report.txt, so the guardian can be examined instead of believed.
+    if (($now - $stats.since).TotalDays -lt 7) { return }
+    $text = Format-Report $stats $script:tickMs
+    try { Add-Content -Path $reportFile -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + '  ' + $text) } catch {}
+    foreach ($line in @($text -split "`n" | Where-Object { $_ })) { Write-Log ('weekly report: ' + $line) }
+    $stats.trims = 0; $stats.freedMB = 0; $stats.calms = 0; $stats.skips = 0
+    $stats.since = $now
+    $script:tickMs.Clear()
 }
 
 # Deferred from startup: the runaway sweep and the growth baseline both need
@@ -1582,6 +1837,14 @@ $script:lastLift = [datetime]::MinValue
 $script:selfPri = 'BelowNormal'
 $lastPressure = [datetime]::MinValue
 $script:lastUpdate = [datetime]::MinValue
+$script:lastIo = [datetime]::MinValue      # last disk sample
+$script:lastIoLog = [datetime]::MinValue   # last "the disk is saturated" line
+$script:ioRun = 0                          # consecutive samples with the disk saturated
+$script:ioStorm = $false
+$script:diskOk = $false                        # the disk counter has reported at least once
+$script:lastSys = [datetime]::MinValue     # last measurement of what Windows holds
+$script:sysMB = 0
+$script:sysTop = ''
 $script:updateSeen = ''      # version already announced (kept across restarts)
 if (Test-Path $updateSeenFile) {
     try { $script:updateSeen = ((Get-Content $updateSeenFile -First 1) -replace '^[vV]', '').Trim() } catch {}
@@ -1631,8 +1894,19 @@ while ($true) {
             $lastTrim = Get-Date
         }
 
+        # Tray items that need an administrator: each one ends in a Windows
+        # consent prompt you can refuse, and nothing is changed if you do.
+        if ($script:reliefRequested) {
+            $script:reliefRequested = $false
+            [void](Start-SystemRelief)
+        }
+        if ($script:adminRequested) {
+            $script:adminRequested = $false
+            [void](Start-AdminRefresh)
+        }
+
         # Phase timing, so a slow tick says where the time went (PB-4).
-        $phaseScan = 0; $phaseHung = 0; $phaseShell = 0; $phaseCpu = 0; $phaseMem = 0
+        $phaseScan = 0; $phaseHung = 0; $phaseShell = 0; $phaseCpu = 0; $phaseMem = 0; $phaseExtra = 0
         $swPh = [System.Diagnostics.Stopwatch]::StartNew()
 
         # One process enumeration per tick; every check below reuses it.
@@ -1643,6 +1917,45 @@ while ($true) {
         # is the guardian itself becoming the stutter (PB-4).
         $squeezed = $phaseScan -gt 250
         $script:lastCpu = $cpu
+
+        # ---- disk (FR-35): a saturated disk makes every release queue behind
+        # it, so releases pause while it is busy. Sampled every 10 s, and never
+        # on a tick that has already run long.
+        if (-not $squeezed -and ($now - $script:lastIo).TotalSeconds -ge 10) {
+            $script:lastIo = $now
+            $busy = Get-DiskBusy
+            if ($busy -ge 0 -and -not $script:diskOk) {
+                # Once per session, so the log says whether this PC offers it.
+                $script:diskOk = $true
+                Write-Log "disk measurement ready: $busy% busy"
+            }
+            if ($busy -ge 0) {
+                if ($busy -ge 90) { $script:ioRun++ } else { $script:ioRun = 0 }
+                $script:ioStorm = ($script:ioRun -ge 2)     # ~20 s of a saturated disk
+                if ($script:ioStorm -and ($now - $script:lastIoLog).TotalMinutes -ge 10) {
+                    $script:lastIoLog = $now
+                    $who = ''
+                    if ([PCG]::IdleSeconds() -ge 60) { $who = Get-TopIo }
+                    $tail = if ($who) { "; busiest: $who" } else { '' }
+                    Write-Log "disk ${busy}% busy: memory releases paused so they do not queue behind it$tail"
+                    Write-Journal 'io' "disk ${busy}% busy$tail"
+                }
+            }
+        }
+
+        # ---- what Windows itself holds (FR-32). Measured from this tick's
+        # snapshot and offered as a tray item; never touched on its own.
+        if (($now - $script:lastSys).TotalSeconds -ge 60) {
+            $script:lastSys = $now
+            $sl = Get-SystemLoad $procs
+            $script:sysMB = $sl.MB; $script:sysTop = $sl.Top
+            if ($script:miRelief) {
+                $script:miRelief.Visible = ($sl.MB -ge 350)
+                $script:miRelief.Text = "Free $($sl.MB) MB held by Windows (admin)"
+            }
+        }
+        $phaseExtra = $swPh.ElapsedMilliseconds
+        $swPh.Restart()
 
         # ---- the program in front is never under one of the guardian's limits.
         # A program stepped down while it was in the background used to stay
@@ -1701,9 +2014,11 @@ while ($true) {
         # this PC the old test fired every 20 s and freed 0 MB each time. A commit
         # percentage only counts when real free memory is also getting short.
         $commitThin = $avail -lt ($TIGHT_FREE * 1.6)
-        $emergency = ($avail -lt $EMERG_FREE) -or ($commit -ge $EMERG_COMMIT)
-        $critical = ($avail -lt $CRIT_FREE) -or ($commit -ge $CRIT_COMMIT -and $commitThin)
-        $tight = ($avail -lt $TIGHT_FREE) -or ($commit -ge $TIGHT_COMMIT -and $commitThin)
+        $pf = Get-PressureState $avail $commit $commitThin @{
+            emerg = $EMERG_FREE; crit = $CRIT_FREE; tight = $TIGHT_FREE
+            emergCommit = $EMERG_COMMIT; critCommit = $CRIT_COMMIT; tightCommit = $TIGHT_COMMIT
+        }
+        $emergency = $pf.emergency; $critical = $pf.critical; $tight = $pf.tight
         $heading = ($secondsLeft -lt 120) -and ($avail -lt ($TIGHT_FREE * 2.2))   # on course to run out within 2 min
         # ---- hover text: what the guardian sees and is doing, at a glance
         if ($script:tray) {
@@ -1757,7 +2072,8 @@ while ($true) {
         # every 20 s only churns the disk, which makes programs answer slowly and
         # looks exactly like the freeze this program exists to prevent.
         $gap = $gap * (1 + [Math]::Min($script:dryPasses, 4))
-        if (($tight -or $heading -or $critical -or $emergency) -and ($now - $lastTrim).TotalSeconds -ge $gap) {
+        if (($tight -or $heading -or $critical -or $emergency) -and ($now - $lastTrim).TotalSeconds -ge $gap -and
+            (-not $script:ioStorm -or $emergency)) {
             $floor = if ($critical -or $emergency) { $FLOOR_CRIT } else { $FLOOR_TIGHT }
             $cool = if ($emergency -or $critical) { 8 } else { $TRIM_COOLDOWN }
             $swPh.Restart()
@@ -1852,7 +2168,7 @@ while ($true) {
 
         # ---- you stepped away: one thorough release per absence
         $idle = [PCG]::IdleSeconds()
-        if ($idle -ge 480 -and -not $idleDone -and $commit -ge 55) {
+        if ($idle -ge 480 -and -not $idleDone -and $commit -ge 55 -and -not $script:ioStorm) {
             $r = Trim-Background $procs 40 $true 0
             $stats.trims++; $stats.freedMB += $r[1]
             $idleDone = $true
@@ -1860,6 +2176,7 @@ while ($true) {
         } elseif ($idle -lt 60) { $idleDone = $false }
 
         Roll-Day $now
+        Roll-Week $now
 
         if (($now - $lastDisk).TotalMinutes -ge 30) {
             $lastDisk = $now
@@ -1886,16 +2203,24 @@ while ($true) {
             if ($bs -eq 'idle') {
                 if (-not $btIdleSince) { $btIdleSince = $now }
                 elseif (($now - $btIdleSince).TotalMinutes -ge $BT_IDLE_MINUTES) {
-                    if (Bluetooth-Off) { Write-Log "Bluetooth switched off: nothing connected for $BT_IDLE_MINUTES minutes" }
+                    if (Bluetooth-Off) {
+                        try { Set-Content -Path $btMarker -Value "PotatoGuard switched Bluetooth off on $((Get-Date).ToString('o')) because nothing was connected for $BT_IDLE_MINUTES minutes." } catch {}
+                        Write-Log "Bluetooth switched off: nothing connected for $BT_IDLE_MINUTES minutes"
+                    }
                     $btIdleSince = $null
                 }
-            } else { $btIdleSince = $null }
+            } else {
+                $btIdleSince = $null
+                # The radio is on again: it is yours again, so uninstall must not
+                # switch it on a second time.
+                if ($bs -ne 'unknown') { Remove-Item -LiteralPath $btMarker -Force -ErrorAction SilentlyContinue }
+            }
         }
 
         # ---- is there a newer version? (FR-31) Only while you are away and the PC
         # is calm, so the request can never compete with your work, and at most
         # every six hours. One find is enough for the whole session.
-        if (-not $script:updateTag -and -not $squeezed -and $idle -ge 60 -and
+        if (-not $script:updateTag -and -not $squeezed -and $idle -ge 60 -and -not $script:ioStorm -and
             -not ($tight -or $critical -or $emergency) -and ($now - $script:lastUpdate).TotalHours -ge 6) {
             $script:lastUpdate = $now
             $rel = Get-NewestRelease
@@ -1930,17 +2255,25 @@ while ($true) {
                 [void][PCG]::EmptyWorkingSet($selfProc.Handle)
             } catch {}
             [GC]::Collect()
-            if ($skipUntil.Count -gt 200) {
-                foreach ($k in @($skipUntil.Keys)) { if ($skipUntil[$k] -lt $now) { $skipUntil.Remove($k) } }
+            if ($skipUntil.Count -gt 0) {
+                # A record for a process that no longer exists has no meaning:
+                # its id can be reused. Expired records go too.
+                foreach ($k in @($skipUntil.Keys)) {
+                    if ($skipUntil[$k] -lt $now -or -not $procs.ContainsKey($k)) { $skipUntil.Remove($k) }
+                }
+                foreach ($k in @($retake.Keys)) { if (-not $procs.ContainsKey($k)) { $retake.Remove($k) } }
+                foreach ($k in @($lastTrimmed.Keys)) { if (-not $procs.ContainsKey($k)) { $lastTrimmed.Remove($k) } }
             }
             foreach ($id in @($wsBase.Keys)) { if (-not $procs.ContainsKey($id)) { $wsBase.Remove($id) } }
         }
 
         # ---- self-cost guard (PB-4): a tick that took too long is logged once an hour
         $costMs = ((Get-Date) - $tickStart).TotalMilliseconds
+        if ($script:tickMs.Count -ge 240) { $script:tickMs.RemoveAt(0) }
+        $script:tickMs.Add([int]$costMs)      # the weekly report's own evidence
         if ($costMs -gt 250 -and ($now - $lastSlow).TotalMinutes -ge 60) {
             $lastSlow = $now
-            Write-Log "a guardian tick took $([int]$costMs) ms with $($procs.Count) processes (scan $phaseScan, hung $phaseHung, shell $phaseShell, cpu $phaseCpu, mem $phaseMem)"
+            Write-Log "a guardian tick took $([int]$costMs) ms with $($procs.Count) processes (scan $phaseScan, disk+windows $phaseExtra, hung $phaseHung, shell $phaseShell, cpu $phaseCpu, mem $phaseMem)"
         }
 
         # ---- the guard must be able to run exactly when the PC is in trouble. At
