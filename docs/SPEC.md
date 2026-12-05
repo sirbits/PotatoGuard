@@ -1,6 +1,6 @@
 # PotatoGuard - Specification
 
-**Version:** 1.1.2
+**Version:** 1.2.0
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -63,7 +63,8 @@ requirement is checked.
 The guardian runs at every sign-in, single instance, with no console window,
 and is restarted by the scheduler if it exits.
 **Acceptance:** scheduled task exists at logon with restart-on-failure; a second
-launch exits without disturbing the first.
+launch exits without disturbing the first; an unexpected error during one tick
+is logged and the following tick runs normally.
 
 ### FR-2 - Predictive memory forecast
 The guardian keeps a least-squares trend of free memory and commit over the
@@ -79,15 +80,19 @@ free memory is also below 1.6 Ã— the tight floor.
 
 Pressure is classified as emergency / critical / tight / normal using both
 absolute MB floors and commit percentage, scaled to installed RAM.
-**Acceptance:** on 8 GB, classes trigger at â‰ˆ250 MB / 450 MB / 800 MB free;
+**Acceptance:** on 8 GB, classes trigger at â‰ˆ300 MB / 550 MB / 1000 MB free;
 on 16 GB the MB floors scale up while commit thresholds stay fixed.
 
 ### FR-4 - Background memory reclamation
 Background programs are trimmed largest-first, never the foreground program,
 never protected system processes, with a per-program cooldown, a pass cap and
-learning (a program that reclaims its memory is skipped for 10 minutes).
-**Acceptance:** no program trimmed twice within the cooldown; â‰¤48 programs per
-pass; protected names and the foreground never trimmed.
+learning: a program that reclaims its memory straight back is skipped for 10
+minutes, and the skip doubles on each further re-take (10, 20, 40 minutes ...
+capped at 2 hours). One step of the record is forgiven each day, so a program
+that was busy once is not treated as a repeat offender for good.
+**Acceptance:** no program trimmed twice within the cooldown; â‰¤64 programs per
+pass; protected names and the foreground never trimmed; skip time doubles per
+re-take up to the cap and is reduced by one step at each day rollover.
 
 ### FR-5 - Ballooning process detection
 A process growing by at least max(200 MB, 3% of RAM) in 60 s is named in the
@@ -96,7 +101,7 @@ journal and trimmed immediately, even before overall pressure is critical.
 records the program, growth in MB and the action.
 
 ### FR-6 - Processor relief
-At sustained â‰¥88% CPU, background consumers are stepped to BelowNormal and put
+At sustained â‰¥80% CPU, background consumers are stepped to BelowNormal and put
 in Windows efficiency mode (EcoQoS). A consumer that is still saturating on a
 later pass is dropped to Idle priority, kept in efficiency mode, and given the
 lowest disk priority (`ProcessIoPriority`). All of it is restored when the load
@@ -170,12 +175,14 @@ then runs rescue levels:
 is journaled with free/commit and top consumers.
 
 ### FR-12 - One-shot rescue
-`guardian.ps1 -Rescue` (via `rescue.vbs`) performs immediate relief - deep trim,
-CPU calms, foreground boost, hung-window and shell rescue - then reports what it
-did in a notification and exits. It works whether or not the guardian is
-already running.
+`guardian.ps1 -Rescue` (via `rescue.vbs`) performs immediate relief - a
+background memory release that leaves the program in front alone, CPU calms,
+foreground boost, hung-window and shell rescue - then reports what it did in a
+notification and exits. It works whether or not the guardian is already
+running.
 **Acceptance:** completes in under 10 s, reports freed MB and programs calmed,
-never runs forever, uses its own single-instance lock.
+never runs forever, uses its own single-instance lock, and never empties the
+foreground program (a one-shot rescue runs while the user is working).
 
 ### FR-13 - Recovery journal
 Every prediction event, rescue, shell restart and throttling action is appended
@@ -212,7 +219,7 @@ pressure, because the WinRT radio call can block for seconds.
 user is active, or memory/CPU pressure is high.
 
 ### FR-19 - Adaptive pacing
-Tick interval: 1 s emergency, 2 s critical/forecast, 5 s tight, 10 s normal,
+Tick interval: 1 s emergency, 2 s critical/forecast, 4 s tight, 8 s normal,
 20 s while idle â‰¥5 minutes.
 **Acceptance:** measured intervals match the class within one tick.
 
@@ -254,17 +261,19 @@ icon is the 16 px frame of the program's own file.
 
 ### FR-24 - Early warning
 Every tick the foreground window is asked to answer an empty message within
-150 ms. Two misses in a row are a freeze in the making: the foreground is
+150 ms. One miss is a freeze in the making: the foreground is
 boosted, background programs are calmed from 50% processor, and the tick drops
 to 1 s until it answers again.
 **Acceptance:** the probe never waits longer than 150 ms; a window that cannot
 be asked counts as answering; relief is logged at most once a minute.
 
 ### FR-25 - Memory priority
-Under any memory pressure class, background programs of 60 MB or more get a
-low memory priority so Windows reuses their pages first. It is restored after
-two minutes without pressure, and at once for a program that comes to the
-front. While pressure is only *tight*, working sets are emptied only for
+Under any memory pressure class, the largest background programs of 60 MB or
+more get a low memory priority so Windows reuses their pages first (largest
+first, up to 32 per pass, so the cap never falls on the small ones; under
+critical or emergency pressure every background program of that size is
+lowered). It is restored after two minutes without pressure, and at once for a
+program that comes to the front. While pressure is only *tight*, working sets are emptied only for
 programs that used under 2% of a core since the previous pass.
 **Acceptance:** the foreground program and spared programs are never lowered;
 a refusal is remembered, not retried; no priority outlives the pressure.
@@ -273,7 +282,7 @@ a refusal is remembered, not retried; no priority outlives the pressure.
 On a PC with 3 to 32 cores, a background program that keeps saturating after
 being stepped down is kept off the first core until the load passes. A program
 stepped down three times is recorded by name in `learned-hogs.txt` and is
-stepped down from 70% processor from then on.
+stepped down from 60% processor from then on.
 **Acceptance:** the original affinity is restored with the other limits; the
 file holds names only, at most 40.
 
@@ -393,4 +402,4 @@ The setup package is flat: every file is unpacked side by side.
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **1.1.2**.
+a changelog entry. Current: **1.2.0**.

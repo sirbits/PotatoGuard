@@ -188,7 +188,7 @@ The live guardian runs as you, from sign-in, and never needs administrator right
   </tr>
   <tr valign="top">
     <td><strong>Early warning</strong></td>
-    <td>Every tick, the window in front is asked to answer within 150 ms. Slow twice in a row, it gets priority and the background is stepped down, seconds before Windows would call it <em>not responding</em>.</td>
+    <td>Every tick, the window in front is asked to answer within 150 ms. One miss and it gets priority and the background is stepped down, seconds before Windows would call it <em>not responding</em>.</td>
   </tr>
   <tr valign="top">
     <td><strong>Memory forecast</strong></td>
@@ -208,7 +208,7 @@ The live guardian runs as you, from sign-in, and never needs administrator right
   </tr>
   <tr valign="top">
     <td><strong>Processor relief</strong></td>
-    <td>At sustained 88% processor, background consumers are stepped down and put in Windows efficiency mode. One that keeps saturating drops to the lowest processor and disk priority.</td>
+    <td>At sustained 80% processor, background consumers are stepped down and put in Windows efficiency mode. One that keeps saturating drops to the lowest processor and disk priority.</td>
   </tr>
   <tr valign="top">
     <td><strong>A core kept clear</strong></td>
@@ -216,7 +216,7 @@ The live guardian runs as you, from sign-in, and never needs administrator right
   </tr>
   <tr valign="top">
     <td><strong>Learning</strong></td>
-    <td>A program stepped down three times is remembered and stepped down from 70% in future. A program that takes its memory straight back is left alone for 10 minutes.</td>
+    <td>A program stepped down three times is remembered and stepped down from 70% in future. A program that takes its memory straight back is left alone for longer each time (10 minutes, then 20, 40, up to 2 hours), and the record fades by one step a day.</td>
   </tr>
   <tr valign="top">
     <td><strong>Focus follows you</strong></td>

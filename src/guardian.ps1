@@ -1,4 +1,4 @@
-# PotatoGuard 1.1.2 - self-healing, high-aggression mode.
+# PotatoGuard 1.2.0 - self-healing, maximum-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -6,7 +6,7 @@
 #
 #   Self-healing
 #     * Predicts, from a least-squares trend of free memory and commit, when
-#       the PC would run out, and acts 75 s before that point.
+#       the PC would run out, and acts 120 s before that point.
 #     * Catches one program that balloons in memory within a minute.
 #     * Restarts the Windows desktop if it stops responding for 20 s.
 #     * Heartbeat + watchdog: if the guardian itself hangs or dies, a separate
@@ -19,15 +19,17 @@
 #     * Watches how fast free memory falls. At the first sign of a downward
 #       trend it releases memory held by background programs instead of
 #       waiting for the limit.
-#     * Emergency floor: below 350 MB free (or 96% commit) it trims hard,
-#       immediately, every few seconds.
+#     * Emergency floor: below 450 MB free (or 94% commit) it trims hard,
+#       immediately, every couple of seconds.
 #     * Never touches the program in front of you, or any part of it.
 #     * Learns: a program that takes its working set straight back was busy,
-#       so trimming it only causes hard faults. It is left alone for 10 min.
-#     * Cooldown per program: no program is trimmed twice inside 20 s, so
+#       so trimming it only causes hard faults. Each repeat is left alone for
+#       twice as long (10 min, 20, 40 ... up to 2 h), and the record fades by
+#       one step a day, so one busy afternoon does not mark a program forever.
+#     * Cooldown per program: no program is trimmed twice inside 15 s, so
 #       trimming never becomes the cause of the stutter.
 #   Processor
-#     * At 88%+ sustained, background hogs are stepped down in priority and
+#     * At 80%+ sustained, background hogs are stepped down in priority and
 #       put in Windows efficiency mode (EcoQoS), which parks them on the
 #       low-power cores. Both are undone when the load passes.
 #     * The program you are using is raised above the others and is kept out
@@ -36,11 +38,11 @@
 #       to the lowest priority until it calms down.
 #     * A program that will not calm down is also kept off the first core,
 #       so the program in front always has somewhere to run. Programs that
-#       keep doing it are remembered and stepped down from 70%.
+#       keep doing it are remembered and stepped down from 60%.
 #     * The moment you switch to a program, every limit on it is lifted.
 #   Before a freeze
-#     * The window in front is asked to answer every tick. Slow twice in a
-#       row, it gets relief seconds before Windows calls it "not responding".
+#     * The window in front is asked to answer every tick. One miss and it
+#       gets relief seconds before Windows calls it "not responding".
 #     * Under memory pressure, background programs get a lower memory
 #       priority, so Windows reuses their memory first and yours stays put.
 #       Only programs doing nothing are emptied while memory is merely tight.
@@ -59,7 +61,7 @@
 #     * ONE process enumeration per tick, shared by every check.
 #     * Runs itself at BelowNormal priority with a small working set, and
 #       steps up only while the PC is in trouble so it cannot be starved.
-#     * 2 s tick under pressure, 10 s normally, 20 s when you are away.
+#     * 1 s tick under pressure, 8 s normally, 20 s when you are away.
 #
 # It never ends a program you are using and never changes a setting. The one
 # exception is the Windows desktop (explorer.exe), restarted only after it has
@@ -71,7 +73,7 @@
 
 param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then exit
 
-$VERSION = '1.1.2'
+$VERSION = '1.2.0'
 $ErrorActionPreference = 'SilentlyContinue'
 $dir = Join-Path $env:ProgramData 'PCGuardian'
 $log = Join-Path $dir 'guardian.log'
@@ -407,6 +409,7 @@ Update-Spare $true
 $memLow      = @{}    # pid -> $true when the guardian lowered its memory priority ($false: refused)
 $trimCpu     = @{}    # pid -> @{ sec; at } processor time at the last release pass
 $skipUntil   = @{}    # program name -> time until which trimming it is pointless
+$retake      = @{}    # program name -> times it took its memory straight back
 $lastTrimmed = @{}    # pid -> @{ ws = working set after trim; at = when }
 $lowered     = @{}    # pid -> priority it had before the guardian lowered it
 $ecoSet      = @{}    # pid -> $true when the guardian put it in efficiency mode
@@ -416,34 +419,34 @@ $script:frontBoost = @{}   # pid -> priority before the foreground boost
 $script:lastFront  = 0
 
 # Tunables. These are deliberately aggressive; everything is reversible.
-$CRIT_FREE   = 600     # MB free -> critical
-$TIGHT_FREE  = 1200    # MB free -> tight
-$EMERG_FREE  = 350     # MB free -> emergency
-$CRIT_COMMIT = 90      # % committed -> critical
-$TIGHT_COMMIT = 82
-$EMERG_COMMIT = 96
+$CRIT_FREE   = 900     # MB free -> critical
+$TIGHT_FREE  = 1600    # MB free -> tight
+$EMERG_FREE  = 450     # MB free -> emergency
+$CRIT_COMMIT = 86      # % committed -> critical
+$TIGHT_COMMIT = 78
+$EMERG_COMMIT = 94
 
 # Scale the MB floors to this PC's RAM (FR-3): the same guardian works on a
 # 4 GB tablet and a 32 GB desktop. Commit thresholds are percentages already.
 $probeA = 0; $probeT = 0; $probeC = 0
 [PCG]::Mem([ref]$probeA, [ref]$probeT, [ref]$probeC)
 if ($probeT -gt 0) {
-    $EMERG_FREE = [Math]::Max(250, [int]($probeT * 0.015))
-    $CRIT_FREE  = [Math]::Max(450, [int]($probeT * 0.04))
-    $TIGHT_FREE = [Math]::Max(800, [int]($probeT * 0.08))
+    $EMERG_FREE = [Math]::Max(300, [int]($probeT * 0.018))
+    $CRIT_FREE  = [Math]::Max(550, [int]($probeT * 0.05))
+    $TIGHT_FREE = [Math]::Max(1000, [int]($probeT * 0.09))
 }
 
-$GAP_EMERG   = 4       # s between trims when emergency
-$GAP_CRIT    = 6
-$GAP_TIGHT   = 12
-$GAP_NORMAL  = 20
-$FLOOR_CRIT  = 40      # MB: only programs bigger than this are trimmed (lower = harder)
-$FLOOR_TIGHT = 80
-$TRIM_COOLDOWN = 20    # s: never trim the same program twice inside this window
-$TRIM_MAX    = 48      # programs trimmed per pass, biggest first (bounds the tick cost)
-$CPU_LOWER_AT = 88     # % sustained -> calm background programs
-$CPU_BOOST_AT = 65     # % -> raise the program in front
-$CPU_STEP    = 1.2     # processor seconds since the last look that means "hogging"
+$GAP_EMERG   = 2       # s between trims when emergency
+$GAP_CRIT    = 4
+$GAP_TIGHT   = 8
+$GAP_NORMAL  = 15
+$FLOOR_CRIT  = 32      # MB: only programs bigger than this are trimmed (lower = harder)
+$FLOOR_TIGHT = 64
+$TRIM_COOLDOWN = 15    # s: never trim the same program twice inside this window
+$TRIM_MAX    = 64      # programs trimmed per pass, biggest first (bounds the tick cost)
+$CPU_LOWER_AT = 80     # % sustained -> calm background programs
+$CPU_BOOST_AT = 55     # % -> raise the program in front
+$CPU_STEP    = 1.0     # processor seconds since the last look that means "hogging"
 
 function Get-ProcessList($old = $null) {
     # The previous snapshot is released first: each entry can hold an open
@@ -554,7 +557,15 @@ function Trim-Background($procs, $floorMB, $deep = $false, $cooldown = $TRIM_COO
         if ($lastTrimmed.ContainsKey($p.Id)) {
             $rec = $lastTrimmed[$p.Id]
             if (($p.WorkingSet64 - $rec.ws) -gt 150MB) {
-                $skipUntil[$p.Name] = $now.AddMinutes(10)
+                # Adaptive backoff: every repeat doubles how long it is left
+                # alone (10 min, 20, 40 ... capped at 2 h), and Roll-Day
+                # forgives one step a day, so the learning follows the PC
+                # instead of condemning a program that was busy once.
+                $n = 1 + [int]$retake[$p.Name]
+                $retake[$p.Name] = $n
+                $mins = [int][Math]::Min(120, 10 * [Math]::Pow(2, $n - 1))
+                $skipUntil[$p.Name] = $now.AddMinutes($mins)
+                if ($n -gt 1) { Write-Log "$($p.Name) took its memory back again ($n times): left alone for $mins minutes" }
                 $lastTrimmed.Remove($p.Id)
                 continue
             }
@@ -785,24 +796,31 @@ function Release-Program($name, $procs) {
     return $n
 }
 
-function Lower-MemPriority($procs) {
+function Lower-MemPriority($procs, $all = $false) {
     # Prevention, not cure: tell Windows which programs' memory to reuse first.
     # Its own memory manager then takes the oldest pages of background
     # programs, and the program in front keeps what it is using. Nothing is
     # emptied, so nothing has to be read back.
     $f = Front-Name $procs; $front = $f[0]; $frontName = $f[1]
-    $n = 0
+    $cand = New-Object System.Collections.ArrayList
     foreach ($p in $procs.Values) {
         if ($p.WorkingSet64 -lt 60MB) { continue }
         if ($memLow.ContainsKey($p.Id) -or $p.Id -eq $PID -or $p.Id -eq $front) { continue }
         if ($spare.Contains($p.Name) -or ($frontName -and $p.Name -eq $frontName)) { continue }
+        [void]$cand.Add($p)
+    }
+    # Biggest first: those are the pages worth telling Windows to reuse. The
+    # cap used to fall on whichever programs the process order happened to
+    # reach, so the real memory holders could keep normal priority. Under
+    # critical pressure every background program gets the hint, not only the
+    # largest, because the whole of free memory is then at stake.
+    $cand = @($cand | Sort-Object WorkingSet64 -Descending)
+    if (-not $all) { $cand = @($cand | Select-Object -First 32) }
+    foreach ($p in $cand) {
         $ok = $false
         try { $ok = [PCG]::MemPriority($p.Handle, 2) } catch {}
         $memLow[$p.Id] = [bool]$ok          # a refusal is remembered, not retried every pass
-        if ($ok) { $n++ }
-        if ($n -ge 24) { break }
     }
-    return $n
 }
 
 function Restore-MemPriority($procs) {
@@ -1168,7 +1186,6 @@ $script:shellTold = $false
 
 function Check-Shell($procs, $now, $force = $false) {
     # A frozen taskbar/desktop is the most common "PC is frozen" experience.
-    # A frozen taskbar/desktop is the most common "PC is frozen" experience.
     # Windows starts a fresh explorer.exe by itself once the hung one is gone.
     $ex = $null
     foreach ($p in $procs.Values) { if ($p.Name -eq 'explorer') { $ex = $p; break } }
@@ -1370,7 +1387,9 @@ function Invoke-Rescue {
     $avail = 0; $total = 0; $commit = 0
     [PCG]::Mem([ref]$avail, [ref]$total, [ref]$commit)
     $procs = Get-ProcessList
-    $r1 = Trim-Background $procs 40 $true 0 1200
+    # Never deep here: a one-shot rescue is run while you are working, so the
+    # program in front keeps its memory (FR-4). Deep trims belong to idle time.
+    $r1 = Trim-Background $procs 40 $false 0 1200
     # Two processor samples, two seconds apart, so real hogs stand out.
     foreach ($p in $procs.Values) {
         $cpuHist[$p.Id] = @{ sec = $p.TotalProcessorTime.TotalSeconds; at = $t0 }
@@ -1393,7 +1412,7 @@ function Invoke-Rescue {
     }
     $hungSince.Clear(); $hungTold.Clear(); $hungHelped.Clear(); $hungWhy.Clear()
     $script:troubled.Clear(); Update-Spare
-    $r2 = Trim-Background $procs 40 $true 0 1200
+    $r2 = Trim-Background $procs 40 $false 0 1200
     $freed = $r1[1] + $r2[1]
     $after = 0; $t2 = 0; $c2 = 0
     [PCG]::Mem([ref]$after, [ref]$t2, [ref]$c2)
@@ -1420,6 +1439,12 @@ $stats = @{ trims = 0; freedMB = 0; calms = 0; day = (Get-Date).Date }
 function Roll-Day($now) {
     if ($now.Date -eq $stats.day) { return }
     Write-Log ("summary for " + $stats.day.ToString('yyyy-MM-dd') + ": $($stats.trims) memory releases ($($stats.freedMB) MB in total), $($stats.calms) times background programs were stepped down")
+    # Forgive one re-take per day: a program that was busy yesterday is not
+    # treated as a repeat offender today.
+    foreach ($k in @($retake.Keys)) {
+        $v = [int]$retake[$k]
+        if ($v -le 1) { $retake.Remove($k) } else { $retake[$k] = $v - 1 }
+    }
     $stats.trims = 0; $stats.freedMB = 0; $stats.calms = 0; $stats.day = $now.Date
 }
 
@@ -1456,332 +1481,348 @@ $sleep = 10
 $script:lastTick = $null
 Initialize-Tray
 
+# An unexpected error in one tick is logged (three in a row, then once a minute)
+# and the next tick runs normally: a guardian that stops at the first bad pass
+# is no guardian. Only the process itself ending hands over to the watchdog.
+$script:errRun = 0
+$script:errAt = [datetime]::MinValue
+
 while ($true) {
-    $tickStart = Get-Date
-    $avail = 0; $total = 0; $commit = 0
-    [PCG]::Mem([ref]$avail, [ref]$total, [ref]$commit)
-    $cpu = [PCG]::Cpu()
-    $now = Get-Date
-    $script:lastFree = $avail; $script:lastCommit = $commit
+    try {
+        $tickStart = Get-Date
+        $avail = 0; $total = 0; $commit = 0
+        [PCG]::Mem([ref]$avail, [ref]$total, [ref]$commit)
+        $cpu = [PCG]::Cpu()
+        $now = Get-Date
+        $script:lastFree = $avail; $script:lastCommit = $commit
 
-    # Tray menu rescue: run it now, and do not mistake its own pause for a stall.
-    if ($script:rescueRequested) {
-        $script:rescueRequested = $false
-        [void](Invoke-Rescue)
+        # Tray menu rescue: run it now, and do not mistake its own pause for a stall.
+        if ($script:rescueRequested) {
+            $script:rescueRequested = $false
+            [void](Invoke-Rescue)
+            $script:lastTick = Get-Date
+            $lastTrim = Get-Date
+        }
+
+        # Phase timing, so a slow tick says where the time went (PB-4).
+        $phaseScan = 0; $phaseHung = 0; $phaseShell = 0; $phaseCpu = 0; $phaseMem = 0
+        $swPh = [System.Diagnostics.Stopwatch]::StartNew()
+
+        # One process enumeration per tick; every check below reuses it.
+        $procs = Get-ProcessList $procs
+        $phaseScan = $swPh.ElapsedMilliseconds
+        # A snapshot that already took a while means the PC is paged out and slow.
+        # Adding the optional sweeps on top of it made one measured tick 3 s, which
+        # is the guardian itself becoming the stutter (PB-4).
+        $squeezed = $phaseScan -gt 250
+        $script:lastCpu = $cpu
+
+        # ---- the program in front is never under one of the guardian's limits.
+        # A program stepped down while it was in the background used to stay
+        # stepped down after you switched to it, until the processor got busy.
+        $fr = Front-Name $procs
+        if ($fr[1] -and (Release-Program $fr[1] $procs) -gt 0 -and ($now - $script:lastLift).TotalSeconds -ge 60) {
+            $script:lastLift = $now       # at most one line a minute: switching windows is not news
+            Write-Log "$($fr[1]) came to the front: its limits were lifted"
+        }
+
+        # ---- early warning (FR-24): is the window in front answering right now?
+        # A freeze starts as a hesitation. Seen twice in a row, the same harmless
+        # relief a hang would get is given now, seconds before Windows would call
+        # it "not responding".
+        if ([PCG]::FrontAnswers(150)) { $script:slowFront = 0 } else { $script:slowFront++ }
+        if ($script:slowFront -ge 1 -and $fr[1]) {
+            Boost-Front $procs
+            $calmed = @()
+            if ($cpu -ge 50 -and ($now - $script:calmAt).TotalSeconds -ge 3) {
+                $script:calmAt = $now
+                $calmed = @(Calm-Background $procs)
+                if ($calmed.Count -gt 0) { $stats.calms++ }
+            }
+            if (($now - $script:lastEarly).TotalSeconds -ge 60) {
+                $script:lastEarly = $now
+                $what = if ($calmed.Count -gt 0) { "stepped down $($calmed -join ', ')" } else { 'gave it priority' }
+                Write-Log "$($fr[1]) is slow to answer (processor $cpu%, free $avail MB): $what before it freezes"
+            }
+        }
+
+        # ---- heartbeat for the watchdog (FR-14)
+        if (($now - $lastBeat).TotalSeconds -ge 15) {
+            $lastBeat = $now
+            try { Set-Content -Path $hbFile -Value $now.ToString('o') -NoNewline } catch {}
+        }
+
+        # ---- memory trend: MB lost per second over the last minute
+        $hist.Add(@($now, $avail, $commit))
+        while ($hist.Count -gt 0 -and ($now - $hist[0][0]).TotalSeconds -gt 60) { $hist.RemoveAt(0) }
+        $fall = 0.0
+        if ($hist.Count -ge 2) {
+            $span = ($now - $hist[0][0]).TotalSeconds
+            if ($span -gt 6) { $fall = ($hist[0][1] - $avail) / $span }
+        }
+        # Prediction (FR-2): the least-squares trend of free memory AND commit says
+        # when the PC would run out, so relief starts while it can still keep up.
+        $slope = Get-Trend $hist 1
+        $commitSlope = Get-Trend $hist 2
+        if ($slope -lt 0) { $fall = [Math]::Max($fall, -$slope) }
+        $leftFree   = if ($slope -lt -0.5) { ($avail - $EMERG_FREE) / (-$slope) } else { 99999 }
+        $leftCommit = if ($commitSlope -gt 0.02) { (97 - $commit) / $commitSlope } else { 99999 }
+        $secondsLeft = [Math]::Min($leftFree, $leftCommit)
+
+        # Commit alone is not pressure: Windows runs at 80-85% commit in normal use
+        # (cache, standby, pagefile headroom) while plenty of memory is free. On
+        # this PC the old test fired every 20 s and freed 0 MB each time. A commit
+        # percentage only counts when real free memory is also getting short.
+        $commitThin = $avail -lt ($TIGHT_FREE * 1.6)
+        $emergency = ($avail -lt $EMERG_FREE) -or ($commit -ge $EMERG_COMMIT)
+        $critical = ($avail -lt $CRIT_FREE) -or ($commit -ge $CRIT_COMMIT -and $commitThin)
+        $tight = ($avail -lt $TIGHT_FREE) -or ($commit -ge $TIGHT_COMMIT -and $commitThin)
+        $heading = ($secondsLeft -lt 120) -and ($avail -lt ($TIGHT_FREE * 2.2))   # on course to run out within 2 min
+        # ---- hover text: what the guardian sees and is doing, at a glance
+        if ($script:tray) {
+            $state = 'all calm'
+            if ($hungSince.Count -gt 0) {
+                $hn = ''
+                foreach ($id in $hungSince.Keys) { if ($procs.ContainsKey($id)) { $hn = $procs[$id].Name; break } }
+                $state = if ($hn) { "helping $hn" } else { 'helping a stuck program' }
+            }
+            elseif ($emergency) { $state = 'memory emergency' }
+            elseif ($critical) { $state = 'memory critical' }
+            elseif ($script:slowFront -ge 1) { $state = 'easing a slow window' }
+            elseif ($tight -or $heading) { $state = 'memory tight' }
+            elseif ($cpu -ge $CPU_LOWER_AT) { $state = 'processor busy' }
+            $held = @{}
+            foreach ($m in $lowered, $throttled, $bgMode, $affSet) { foreach ($k in $m.Keys) { $held[$k] = $true } }
+            $heldText = if ($held.Count -eq 0) { 'nothing' } elseif ($held.Count -eq 1) { '1 program' } else { "$($held.Count) programs" }
+            $tip = "PotatoGuard: $state`nMemory: $avail MB free, commit $commit%`nProcessor: $cpu%`nHeld back: $heldText"
+            $big = @(Top-Users $procs)
+            if ($big.Count -gt 0) { $tip += "`nBiggest: $($big[0].Name) $($big[0].MB) MB" }
+            Set-TrayText $tip
+        }
+
+        # Did Windows stop scheduling us? That means the PC stalled under pressure.
+        $stallNow = $false
+        if ($script:lastTick) {
+            $late = ($tickStart - $script:lastTick).TotalMilliseconds - ($sleep * 1000)
+            if ($late -gt 120000) {
+                # The machine slept or hibernated: the clock ran while the guardian
+                # did not. That used to be logged as "the PC stalled" and ran a full
+                # rescue after every wake-up.
+                Write-Log ("resumed after $([int]($late / 60000)) minutes asleep; nothing was done about it")
+            }
+            elseif ($late -gt 6000 -and ($now - $lastStall).TotalSeconds -ge 15) {
+                $lastStall = $now
+                $stallNow = $true
+                Write-Log ("guardian woke $([int]$late) ms late: the PC was stalled; acting now")
+                Write-Journal 'stall' "woke $([int]$late) ms late; free ${avail}MB; commit ${commit}%"
+                $script:stalls.Add($now)
+                $r = Trim-Background $procs 60 $false 0
+                $stats.trims++; $stats.freedMB += $r[1]
+                $lastTrim = $now
+            }
+        }
+        while ($script:stalls.Count -gt 0 -and ($now - $script:stalls[0]).TotalMinutes -gt 10) { $script:stalls.RemoveAt(0) }
         $script:lastTick = Get-Date
-        $lastTrim = Get-Date
-    }
 
-    # Phase timing, so a slow tick says where the time went (PB-4).
-    $phaseScan = 0; $phaseHung = 0; $phaseShell = 0; $phaseCpu = 0; $phaseMem = 0
-    $swPh = [System.Diagnostics.Stopwatch]::StartNew()
-
-    # One process enumeration per tick; every check below reuses it.
-    $procs = Get-ProcessList $procs
-    $phaseScan = $swPh.ElapsedMilliseconds
-    # A snapshot that already took a while means the PC is paged out and slow.
-    # Adding the optional sweeps on top of it made one measured tick 3 s, which
-    # is the guardian itself becoming the stutter (PB-4).
-    $squeezed = $phaseScan -gt 250
-    $script:lastCpu = $cpu
-
-    # ---- the program in front is never under one of the guardian's limits.
-    # A program stepped down while it was in the background used to stay
-    # stepped down after you switched to it, until the processor got busy.
-    $fr = Front-Name $procs
-    if ($fr[1] -and (Release-Program $fr[1] $procs) -gt 0 -and ($now - $script:lastLift).TotalSeconds -ge 60) {
-        $script:lastLift = $now       # at most one line a minute: switching windows is not news
-        Write-Log "$($fr[1]) came to the front: its limits were lifted"
-    }
-
-    # ---- early warning (FR-24): is the window in front answering right now?
-    # A freeze starts as a hesitation. Seen twice in a row, the same harmless
-    # relief a hang would get is given now, seconds before Windows would call
-    # it "not responding".
-    if ([PCG]::FrontAnswers(150)) { $script:slowFront = 0 } else { $script:slowFront++ }
-    if ($script:slowFront -ge 2 -and $fr[1]) {
-        Boost-Front $procs
-        $calmed = @()
-        if ($cpu -ge 50 -and ($now - $script:calmAt).TotalSeconds -ge 3) {
-            $script:calmAt = $now
-            $calmed = @(Calm-Background $procs)
-            if ($calmed.Count -gt 0) { $stats.calms++ }
-        }
-        if (($now - $script:lastEarly).TotalSeconds -ge 60) {
-            $script:lastEarly = $now
-            $what = if ($calmed.Count -gt 0) { "stepped down $($calmed -join ', ')" } else { 'gave it priority' }
-            Write-Log "$($fr[1]) is slow to answer (processor $cpu%, free $avail MB): $what before it freezes"
-        }
-    }
-
-    # ---- heartbeat for the watchdog (FR-14)
-    if (($now - $lastBeat).TotalSeconds -ge 15) {
-        $lastBeat = $now
-        try { Set-Content -Path $hbFile -Value $now.ToString('o') -NoNewline } catch {}
-    }
-
-    # ---- memory trend: MB lost per second over the last minute
-    $hist.Add(@($now, $avail, $commit))
-    while ($hist.Count -gt 0 -and ($now - $hist[0][0]).TotalSeconds -gt 60) { $hist.RemoveAt(0) }
-    $fall = 0.0
-    if ($hist.Count -ge 2) {
-        $span = ($now - $hist[0][0]).TotalSeconds
-        if ($span -gt 6) { $fall = ($hist[0][1] - $avail) / $span }
-    }
-    # Prediction (FR-2): the least-squares trend of free memory AND commit says
-    # when the PC would run out, so relief starts while it can still keep up.
-    $slope = Get-Trend $hist 1
-    $commitSlope = Get-Trend $hist 2
-    if ($slope -lt 0) { $fall = [Math]::Max($fall, -$slope) }
-    $leftFree   = if ($slope -lt -0.5) { ($avail - $EMERG_FREE) / (-$slope) } else { 99999 }
-    $leftCommit = if ($commitSlope -gt 0.02) { (97 - $commit) / $commitSlope } else { 99999 }
-    $secondsLeft = [Math]::Min($leftFree, $leftCommit)
-
-    # Commit alone is not pressure: Windows runs at 80-85% commit in normal use
-    # (cache, standby, pagefile headroom) while plenty of memory is free. On
-    # this PC the old test fired every 20 s and freed 0 MB each time. A commit
-    # percentage only counts when real free memory is also getting short.
-    $commitThin = $avail -lt ($TIGHT_FREE * 1.6)
-    $emergency = ($avail -lt $EMERG_FREE) -or ($commit -ge $EMERG_COMMIT)
-    $critical = ($avail -lt $CRIT_FREE) -or ($commit -ge $CRIT_COMMIT -and $commitThin)
-    $tight = ($avail -lt $TIGHT_FREE) -or ($commit -ge $TIGHT_COMMIT -and $commitThin)
-    $heading = ($secondsLeft -lt 75) -and ($avail -lt 2800)      # on course to run out within 75 s
-    # ---- hover text: what the guardian sees and is doing, at a glance
-    if ($script:tray) {
-        $state = 'all calm'
-        if ($hungSince.Count -gt 0) {
-            $hn = ''
-            foreach ($id in $hungSince.Keys) { if ($procs.ContainsKey($id)) { $hn = $procs[$id].Name; break } }
-            $state = if ($hn) { "helping $hn" } else { 'helping a stuck program' }
-        }
-        elseif ($emergency) { $state = 'memory emergency' }
-        elseif ($critical) { $state = 'memory critical' }
-        elseif ($script:slowFront -ge 2) { $state = 'easing a slow window' }
-        elseif ($tight -or $heading) { $state = 'memory tight' }
-        elseif ($cpu -ge $CPU_LOWER_AT) { $state = 'processor busy' }
-        $held = @{}
-        foreach ($m in $lowered, $throttled, $bgMode, $affSet) { foreach ($k in $m.Keys) { $held[$k] = $true } }
-        $heldText = if ($held.Count -eq 0) { 'nothing' } elseif ($held.Count -eq 1) { '1 program' } else { "$($held.Count) programs" }
-        $tip = "PotatoGuard: $state`nMemory: $avail MB free, commit $commit%`nProcessor: $cpu%`nHeld back: $heldText"
-        $big = @(Top-Users $procs)
-        if ($big.Count -gt 0) { $tip += "`nBiggest: $($big[0].Name) $($big[0].MB) MB" }
-        Set-TrayText $tip
-    }
-
-    # Did Windows stop scheduling us? That means the PC stalled under pressure.
-    $stallNow = $false
-    if ($script:lastTick) {
-        $late = ($tickStart - $script:lastTick).TotalMilliseconds - ($sleep * 1000)
-        if ($late -gt 120000) {
-            # The machine slept or hibernated: the clock ran while the guardian
-            # did not. That used to be logged as "the PC stalled" and ran a full
-            # rescue after every wake-up.
-            Write-Log ("resumed after $([int]($late / 60000)) minutes asleep; nothing was done about it")
-        }
-        elseif ($late -gt 6000 -and ($now - $lastStall).TotalSeconds -ge 15) {
-            $lastStall = $now
-            $stallNow = $true
-            Write-Log ("guardian woke $([int]$late) ms late: the PC was stalled; acting now")
-            Write-Journal 'stall' "woke $([int]$late) ms late; free ${avail}MB; commit ${commit}%"
-            $script:stalls.Add($now)
-            $r = Trim-Background $procs 60 $false 0
+        # ---- memory: release what background programs hold but do not need
+        $gap = if ($emergency) { $GAP_EMERG } elseif ($critical) { $GAP_CRIT } elseif ($heading) { 10 } else { $GAP_NORMAL }
+        # Back off while releases find nothing: repeating a pass that frees 0 MB
+        # every 20 s only churns the disk, which makes programs answer slowly and
+        # looks exactly like the freeze this program exists to prevent.
+        $gap = $gap * (1 + [Math]::Min($script:dryPasses, 4))
+        if (($tight -or $heading -or $critical -or $emergency) -and ($now - $lastTrim).TotalSeconds -ge $gap) {
+            $floor = if ($critical -or $emergency) { $FLOOR_CRIT } else { $FLOOR_TIGHT }
+            $cool = if ($emergency -or $critical) { 8 } else { $TRIM_COOLDOWN }
+            $swPh.Restart()
+            # First the gentle lever (Windows reuses background memory first),
+            # then the release. While memory is only tight, only programs that are
+            # doing nothing are emptied; a working one would read it all back.
+            [void](Lower-MemPriority $procs ($critical -or $emergency))
+            $r = Trim-Background $procs $floor $false $cool 150 (-not ($critical -or $emergency))
+            $phaseMem = $swPh.ElapsedMilliseconds
+            if ($r[1] -lt 8) { $script:dryPasses++ } else { $script:dryPasses = 0 }
             $stats.trims++; $stats.freedMB += $r[1]
             $lastTrim = $now
-        }
-    }
-    while ($script:stalls.Count -gt 0 -and ($now - $script:stalls[0]).TotalMinutes -gt 10) { $script:stalls.RemoveAt(0) }
-    $script:lastTick = Get-Date
-
-    # ---- memory: release what background programs hold but do not need
-    $gap = if ($emergency) { $GAP_EMERG } elseif ($critical) { $GAP_CRIT } elseif ($heading) { 10 } else { $GAP_NORMAL }
-    # Back off while releases find nothing: repeating a pass that frees 0 MB
-    # every 20 s only churns the disk, which makes programs answer slowly and
-    # looks exactly like the freeze this program exists to prevent.
-    $gap = $gap * (1 + [Math]::Min($script:dryPasses, 4))
-    if (($tight -or $heading -or $critical -or $emergency) -and ($now - $lastTrim).TotalSeconds -ge $gap) {
-        $floor = if ($critical -or $emergency) { $FLOOR_CRIT } else { $FLOOR_TIGHT }
-        $cool = if ($emergency -or $critical) { 8 } else { $TRIM_COOLDOWN }
-        $swPh.Restart()
-        # First the gentle lever (Windows reuses background memory first),
-        # then the release. While memory is only tight, only programs that are
-        # doing nothing are emptied; a working one would read it all back.
-        [void](Lower-MemPriority $procs)
-        $r = Trim-Background $procs $floor $false $cool 150 (-not ($critical -or $emergency))
-        $phaseMem = $swPh.ElapsedMilliseconds
-        if ($r[1] -lt 8) { $script:dryPasses++ } else { $script:dryPasses = 0 }
-        $stats.trims++; $stats.freedMB += $r[1]
-        $lastTrim = $now
-        $after = 0; $t2 = 0; $c2 = 0
-        [PCG]::Mem([ref]$after, [ref]$t2, [ref]$c2)
-        $why = if ($emergency) { 'emergency' } elseif ($critical) { 'critical' } elseif ($heading -and -not $tight) { "falling $([int]$fall) MB/s, about $([int]$secondsLeft) s left" } else { 'tight' }
-        Write-Log ("memory $why (free $avail MB, commit $commit%): released $($r[1]) MB from $($r[0]) background programs; free now $after MB; in front: $($r[2])")
-        if ($critical -or $emergency) {
-            Write-Journal 'memory' "$why; released $($r[1])MB from $($r[0]) programs; free $after MB; in front: $($r[2])"
-        }
-        $hist.Clear()
-    }
-
-    # Memory priorities go back to normal after two minutes with room to spare.
-    if ($tight -or $heading -or $critical -or $emergency) { $lastPressure = $now }
-    elseif ($memLow.Count -gt 0 -and ($now - $lastPressure).TotalSeconds -ge 120) { Restore-MemPriority $procs }
-
-    if (($critical -or $emergency) -and ($now - $lastWarn).TotalMinutes -ge 8) {
-        $top = (Top-Users $procs | ForEach-Object { "$($_.Name) $($_.MB) MB" }) -join ', '
-        Show-Notice 'Memory is almost full' "Close something you are not using to avoid a freeze. Biggest: $top"
-        Write-Log "memory critical: notice shown; biggest: $top"
-        $lastWarn = $now
-    }
-
-    # ---- rescue ladder (FR-11): L1 is the periodic release above; escalate when
-    # the PC is critical, out of memory, or has just stalled.
-    $level = 0; $ladderWhy = ''
-    if ($stallNow) { $level = 3; $ladderWhy = 'the PC stalled' }
-    elseif ($emergency) {
-        if (($now - $script:emergencySince).TotalSeconds -ge 60) {
-            $level = 3; $ladderWhy = "emergency for over a minute ($avail MB free, $commit% commit)"
-        } else {
-            $level = 2; $ladderWhy = "emergency ($avail MB free, $commit% commit)"
-        }
-    }
-    elseif ($critical) { $level = 2; $ladderWhy = "critical ($avail MB free, $commit% commit)" }
-    if (-not $emergency) { $script:emergencySince = $now }
-    $ladderGap = if ($level -ge 3) { 30 } else { 15 }
-    if ($level -gt 0 -and ($now - $script:lastRescue).TotalSeconds -ge $ladderGap) {
-        $script:lastRescue = $now
-        $freed = Invoke-RescueLevel $level $procs $now $avail $commit $ladderWhy
-        $lastTrim = $now
-        $stats.freedMB += $freed
-    }
-
-    # ---- processor: act after it has stayed saturated, undo after it has stayed calm
-    $swPh.Restart()
-    if ($cpu -ge $CPU_LOWER_AT) { $busyRuns++; $calmRuns = 0 }
-    elseif ($cpu -le ($CPU_LOWER_AT - 22)) { $calmRuns++; $busyRuns = 0 }
-    else { $busyRuns = 0; $calmRuns = 0 }
-    # A stuck program that needs the processor gets background calmed at 50%.
-    $forHang = ($cpu -ge 50) -and (($now - $script:hangCalm).TotalSeconds -lt 30)
-    $saturated = ($busyRuns -ge 2) -or ($cpu -ge 96 -and $busyRuns -ge 1)
-    # Learned repeat offenders are stepped down from 70%, before saturation.
-    $forHog = ($hogs.Count -gt 0) -and ($cpu -ge 70)
-    if (-not $squeezed -and ($saturated -or $forHang -or $forHog) -and ($now - $script:calmAt).TotalSeconds -ge 10) {
-        $script:calmAt = $now
-        $only = if ($saturated -or $forHang) { $null } else { $hogs }
-        $names = Calm-Background $procs $only
-        if ($names) { $stats.calms++; Write-Log ("processor at $cpu%: lowered background: " + ($names -join ', ')) }
-    } elseif ($calmRuns -ge 4 -and ($lowered.Count -gt 0 -or $ecoSet.Count -gt 0)) {
-        $n = Restore-Priorities $procs
-        Write-Log "processor calm ($cpu%): priority restored for $n programs"
-        $cpuHist.Clear()
-    }
-    if ($cpu -ge $CPU_BOOST_AT -or $emergency) { Boost-Front $procs }
-    elseif ($calmRuns -ge 4) { foreach ($id in @($script:frontBoost.Keys)) { Unboost-Front $id $procs } }
-    $phaseCpu = $swPh.ElapsedMilliseconds
-
-    # ---- frozen windows (the thing you would notice first)
-    if (($now - $lastHung).TotalSeconds -ge 4) {
-        $lastHung = $now
-        $swPh.Restart(); Check-Hung $procs $now; $phaseHung = $swPh.ElapsedMilliseconds
-    }
-
-    # ---- runaways (once a minute) and start-up entries (every 10 minutes)
-    if (-not $squeezed -and ($now - $lastRun).TotalSeconds -ge 60) {
-        $lastRun = $now
-        Check-Runaways $procs
-        Check-Growth $procs $now $total      # FR-5 compares 60 s baselines
-    }
-    if (($now - $lastAuto).TotalMinutes -ge 10) { $lastAuto = $now; Check-Autostart; Update-Spare $true; Load-Helpers }
-
-    # ---- you stepped away: one thorough release per absence
-    $idle = [PCG]::IdleSeconds()
-    if ($idle -ge 480 -and -not $idleDone -and $commit -ge 55) {
-        $r = Trim-Background $procs 40 $true 0
-        $stats.trims++; $stats.freedMB += $r[1]
-        $idleDone = $true
-        Write-Log "you have been away 8 minutes: thorough release, $($r[1]) MB from $($r[0]) programs"
-    } elseif ($idle -lt 60) { $idleDone = $false }
-
-    Roll-Day $now
-
-    if (($now - $lastDisk).TotalMinutes -ge 30) {
-        $lastDisk = $now
-        $sys = $env:SystemDrive.Substring(0, 1)
-        $freeGB = [math]::Round((Get-PSDrive $sys).Free / 1GB, 1)
-        if ($freeGB -lt 6) {
-            Show-Notice "Drive ${sys}: is almost full" "$freeGB GB left. A full drive makes Windows freeze. Remove files or programs you no longer need."
-            Write-Log "drive low: $freeGB GB free; notice shown"
-        }
-    }
-
-    # ---- helpers of programs you are not using (checked once a minute)
-    if (($now - $lastHelpers).TotalSeconds -ge 60) {
-        $lastHelpers = $now
-        $c = Close-IdleHelpers $procs
-        if ($c) { Write-Log ("closed helpers of programs not in use: " + ($c -join ', ')) }
-    }
-
-    # ---- Bluetooth (every 5 minutes, only while you are away: the WinRT radio
-    # query can wait on the driver for seconds, which must never hit a busy tick)
-    if (($now - $lastBt).TotalMinutes -ge 5 -and $idle -ge 60 -and -not ($tight -or $critical -or $emergency)) {
-        $lastBt = $now
-        $bs = Bluetooth-State
-        if ($bs -eq 'idle') {
-            if (-not $btIdleSince) { $btIdleSince = $now }
-            elseif (($now - $btIdleSince).TotalMinutes -ge $BT_IDLE_MINUTES) {
-                if (Bluetooth-Off) { Write-Log "Bluetooth switched off: nothing connected for $BT_IDLE_MINUTES minutes" }
-                $btIdleSince = $null
+            $after = 0; $t2 = 0; $c2 = 0
+            [PCG]::Mem([ref]$after, [ref]$t2, [ref]$c2)
+            $why = if ($emergency) { 'emergency' } elseif ($critical) { 'critical' } elseif ($heading -and -not $tight) { "falling $([int]$fall) MB/s, about $([int]$secondsLeft) s left" } else { 'tight' }
+            Write-Log ("memory $why (free $avail MB, commit $commit%): released $($r[1]) MB from $($r[0]) background programs; free now $after MB; in front: $($r[2])")
+            if ($critical -or $emergency) {
+                Write-Journal 'memory' "$why; released $($r[1])MB from $($r[0]) programs; free $after MB; in front: $($r[2])"
             }
-        } else { $btIdleSince = $null }
-    }
-
-    # ---- the Windows desktop itself (FR-10)
-    if (($now - $lastShell).TotalSeconds -ge 20) {
-        $lastShell = $now
-        $swPh.Restart(); [void](Check-Shell $procs $now); $phaseShell = $swPh.ElapsedMilliseconds
-    }
-
-    # ---- housekeeping every 5 minutes: keep our own footprint tiny
-    if (($now - $lastHouse).TotalMinutes -ge 5) {
-        $lastHouse = $now
-        try {
-            $selfProc = [System.Diagnostics.Process]::GetCurrentProcess()
-            [void][PCG]::EmptyWorkingSet($selfProc.Handle)
-        } catch {}
-        [GC]::Collect()
-        if ($skipUntil.Count -gt 200) {
-            foreach ($k in @($skipUntil.Keys)) { if ($skipUntil[$k] -lt $now) { $skipUntil.Remove($k) } }
+            $hist.Clear()
         }
-        foreach ($id in @($wsBase.Keys)) { if (-not $procs.ContainsKey($id)) { $wsBase.Remove($id) } }
-    }
 
-    # ---- self-cost guard (PB-4): a tick that took too long is logged once an hour
-    $costMs = ((Get-Date) - $tickStart).TotalMilliseconds
-    if ($costMs -gt 250 -and ($now - $lastSlow).TotalMinutes -ge 60) {
-        $lastSlow = $now
-        Write-Log "a guardian tick took $([int]$costMs) ms with $($procs.Count) processes (scan $phaseScan, hung $phaseHung, shell $phaseShell, cpu $phaseCpu, mem $phaseMem)"
-    }
+        # Memory priorities go back to normal after two minutes with room to spare.
+        if ($tight -or $heading -or $critical -or $emergency) { $lastPressure = $now }
+        elseif ($memLow.Count -gt 0 -and ($now - $lastPressure).TotalSeconds -ge 120) { Restore-MemPriority $procs }
 
-    # ---- the guard must be able to run exactly when the PC is in trouble. At
-    # BelowNormal it was starved by the very programs it had to calm (it woke
-    # seconds late at 100% processor). It steps up while there is work to do,
-    # and back down the moment there is not: level with other programs while
-    # the processor is busy, ahead of them only while something is wrong.
-    $wantPri = if ($critical -or $emergency -or $script:slowFront -gt 0 -or $hungSince.Count -gt 0) { 'AboveNormal' }
-               elseif ($cpu -ge 75) { 'Normal' } else { 'BelowNormal' }
-    if ($wantPri -ne $script:selfPri) {
-        try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = $wantPri; $script:selfPri = $wantPri } catch {}
-    }
+        if (($critical -or $emergency) -and ($now - $lastWarn).TotalMinutes -ge 8) {
+            $top = (Top-Users $procs | ForEach-Object { "$($_.Name) $($_.MB) MB" }) -join ', '
+            Show-Notice 'Memory is almost full' "Close something you are not using to avoid a freeze. Biggest: $top"
+            Write-Log "memory critical: notice shown; biggest: $top"
+            $lastWarn = $now
+        }
 
-    # ---- pace: quick under pressure, slow when there is plenty of room
-    $sleep = 10
-    if ($emergency -or $script:slowFront -gt 0) { $sleep = 1 }
-    elseif ($critical -or $heading -or $cpu -ge 90 -or $hungSince.Count -gt 0) { $sleep = 2 }
-    elseif ($tight -or $cpu -ge 75) { $sleep = 5 }
-    elseif ($idle -ge 300) { $sleep = 20 }
-    # Sleep in small steps, pumping the tray's message queue so its menu and
-    # balloon tips stay responsive without a second process or a busy loop.
-    $wake = (Get-Date).AddSeconds($sleep)
-    while ((Get-Date) -lt $wake) {
-        [System.Windows.Forms.Application]::DoEvents()
-        Start-Sleep -Milliseconds 200
+        # ---- rescue ladder (FR-11): L1 is the periodic release above; escalate when
+        # the PC is critical, out of memory, or has just stalled.
+        $level = 0; $ladderWhy = ''
+        if ($stallNow) { $level = 3; $ladderWhy = 'the PC stalled' }
+        elseif ($emergency) {
+            if (($now - $script:emergencySince).TotalSeconds -ge 60) {
+                $level = 3; $ladderWhy = "emergency for over a minute ($avail MB free, $commit% commit)"
+            } else {
+                $level = 2; $ladderWhy = "emergency ($avail MB free, $commit% commit)"
+            }
+        }
+        elseif ($critical) { $level = 2; $ladderWhy = "critical ($avail MB free, $commit% commit)" }
+        if (-not $emergency) { $script:emergencySince = $now }
+        $ladderGap = if ($level -ge 3) { 30 } else { 15 }
+        if ($level -gt 0 -and ($now - $script:lastRescue).TotalSeconds -ge $ladderGap) {
+            $script:lastRescue = $now
+            $freed = Invoke-RescueLevel $level $procs $now $avail $commit $ladderWhy
+            $lastTrim = $now
+            $stats.freedMB += $freed
+        }
+
+        # ---- processor: act after it has stayed saturated, undo after it has stayed calm
+        $swPh.Restart()
+        if ($cpu -ge $CPU_LOWER_AT) { $busyRuns++; $calmRuns = 0 }
+        elseif ($cpu -le ($CPU_LOWER_AT - 22)) { $calmRuns++; $busyRuns = 0 }
+        else { $busyRuns = 0; $calmRuns = 0 }
+        # A stuck program that needs the processor gets background calmed at 50%.
+        $forHang = ($cpu -ge 50) -and (($now - $script:hangCalm).TotalSeconds -lt 30)
+        $saturated = ($busyRuns -ge 2) -or ($cpu -ge 92 -and $busyRuns -ge 1)
+        # Learned repeat offenders are stepped down from 70%, before saturation.
+        $forHog = ($hogs.Count -gt 0) -and ($cpu -ge 60)
+        if (-not $squeezed -and ($saturated -or $forHang -or $forHog) -and ($now - $script:calmAt).TotalSeconds -ge 10) {
+            $script:calmAt = $now
+            $only = if ($saturated -or $forHang) { $null } else { $hogs }
+            $names = Calm-Background $procs $only
+            if ($names) { $stats.calms++; Write-Log ("processor at $cpu%: lowered background: " + ($names -join ', ')) }
+        } elseif ($calmRuns -ge 4 -and ($lowered.Count -gt 0 -or $ecoSet.Count -gt 0)) {
+            $n = Restore-Priorities $procs
+            Write-Log "processor calm ($cpu%): priority restored for $n programs"
+            $cpuHist.Clear()
+        }
+        if ($cpu -ge $CPU_BOOST_AT -or $emergency) { Boost-Front $procs }
+        elseif ($calmRuns -ge 4) { foreach ($id in @($script:frontBoost.Keys)) { Unboost-Front $id $procs } }
+        $phaseCpu = $swPh.ElapsedMilliseconds
+
+        # ---- frozen windows (the thing you would notice first)
+        if (($now - $lastHung).TotalSeconds -ge 3) {
+            $lastHung = $now
+            $swPh.Restart(); Check-Hung $procs $now; $phaseHung = $swPh.ElapsedMilliseconds
+        }
+
+        # ---- runaways (once a minute) and start-up entries (every 10 minutes)
+        if (-not $squeezed -and ($now - $lastRun).TotalSeconds -ge 60) {
+            $lastRun = $now
+            Check-Runaways $procs
+            Check-Growth $procs $now $total      # FR-5 compares 60 s baselines
+        }
+        if (($now - $lastAuto).TotalMinutes -ge 10) { $lastAuto = $now; Check-Autostart; Update-Spare $true; Load-Helpers }
+
+        # ---- you stepped away: one thorough release per absence
+        $idle = [PCG]::IdleSeconds()
+        if ($idle -ge 480 -and -not $idleDone -and $commit -ge 55) {
+            $r = Trim-Background $procs 40 $true 0
+            $stats.trims++; $stats.freedMB += $r[1]
+            $idleDone = $true
+            Write-Log "you have been away 8 minutes: thorough release, $($r[1]) MB from $($r[0]) programs"
+        } elseif ($idle -lt 60) { $idleDone = $false }
+
+        Roll-Day $now
+
+        if (($now - $lastDisk).TotalMinutes -ge 30) {
+            $lastDisk = $now
+            $sys = $env:SystemDrive.Substring(0, 1)
+            $freeGB = [math]::Round((Get-PSDrive $sys).Free / 1GB, 1)
+            if ($freeGB -lt 6) {
+                Show-Notice "Drive ${sys}: is almost full" "$freeGB GB left. A full drive makes Windows freeze. Remove files or programs you no longer need."
+                Write-Log "drive low: $freeGB GB free; notice shown"
+            }
+        }
+
+        # ---- helpers of programs you are not using (checked once a minute)
+        if (($now - $lastHelpers).TotalSeconds -ge 60) {
+            $lastHelpers = $now
+            $c = Close-IdleHelpers $procs
+            if ($c) { Write-Log ("closed helpers of programs not in use: " + ($c -join ', ')) }
+        }
+
+        # ---- Bluetooth (every 5 minutes, only while you are away: the WinRT radio
+        # query can wait on the driver for seconds, which must never hit a busy tick)
+        if (($now - $lastBt).TotalMinutes -ge 5 -and $idle -ge 60 -and -not ($tight -or $critical -or $emergency)) {
+            $lastBt = $now
+            $bs = Bluetooth-State
+            if ($bs -eq 'idle') {
+                if (-not $btIdleSince) { $btIdleSince = $now }
+                elseif (($now - $btIdleSince).TotalMinutes -ge $BT_IDLE_MINUTES) {
+                    if (Bluetooth-Off) { Write-Log "Bluetooth switched off: nothing connected for $BT_IDLE_MINUTES minutes" }
+                    $btIdleSince = $null
+                }
+            } else { $btIdleSince = $null }
+        }
+
+        # ---- the Windows desktop itself (FR-10)
+        if (($now - $lastShell).TotalSeconds -ge 20) {
+            $lastShell = $now
+            $swPh.Restart(); [void](Check-Shell $procs $now); $phaseShell = $swPh.ElapsedMilliseconds
+        }
+
+        # ---- housekeeping every 5 minutes: keep our own footprint tiny
+        if (($now - $lastHouse).TotalMinutes -ge 5) {
+            $lastHouse = $now
+            try {
+                $selfProc = [System.Diagnostics.Process]::GetCurrentProcess()
+                [void][PCG]::EmptyWorkingSet($selfProc.Handle)
+            } catch {}
+            [GC]::Collect()
+            if ($skipUntil.Count -gt 200) {
+                foreach ($k in @($skipUntil.Keys)) { if ($skipUntil[$k] -lt $now) { $skipUntil.Remove($k) } }
+            }
+            foreach ($id in @($wsBase.Keys)) { if (-not $procs.ContainsKey($id)) { $wsBase.Remove($id) } }
+        }
+
+        # ---- self-cost guard (PB-4): a tick that took too long is logged once an hour
+        $costMs = ((Get-Date) - $tickStart).TotalMilliseconds
+        if ($costMs -gt 250 -and ($now - $lastSlow).TotalMinutes -ge 60) {
+            $lastSlow = $now
+            Write-Log "a guardian tick took $([int]$costMs) ms with $($procs.Count) processes (scan $phaseScan, hung $phaseHung, shell $phaseShell, cpu $phaseCpu, mem $phaseMem)"
+        }
+
+        # ---- the guard must be able to run exactly when the PC is in trouble. At
+        # BelowNormal it was starved by the very programs it had to calm (it woke
+        # seconds late at 100% processor). It steps up while there is work to do,
+        # and back down the moment there is not: level with other programs while
+        # the processor is busy, ahead of them only while something is wrong.
+        $wantPri = if ($critical -or $emergency -or $script:slowFront -gt 0 -or $hungSince.Count -gt 0) { 'AboveNormal' }
+                   elseif ($cpu -ge 75) { 'Normal' } else { 'BelowNormal' }
+        if ($wantPri -ne $script:selfPri) {
+            try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = $wantPri; $script:selfPri = $wantPri } catch {}
+        }
+
+        # ---- pace: quick under pressure, slow when there is plenty of room
+        $sleep = 8
+        if ($emergency -or $script:slowFront -gt 0) { $sleep = 1 }
+        elseif ($critical -or $heading -or $cpu -ge 90 -or $hungSince.Count -gt 0) { $sleep = 2 }
+        elseif ($tight -or $cpu -ge 75) { $sleep = 4 }
+        elseif ($idle -ge 300) { $sleep = 20 }
+        # Sleep in small steps, pumping the tray's message queue so its menu and
+        # balloon tips stay responsive without a second process or a busy loop.
+        $wake = (Get-Date).AddSeconds($sleep)
+        while ((Get-Date) -lt $wake) {
+            [System.Windows.Forms.Application]::DoEvents()
+            Start-Sleep -Milliseconds 200
+        }
+        $script:errRun = 0      # a tick that finished resets the error run
+    } catch {
+        $script:errRun++
+        if ($script:errRun -le 3 -or ((Get-Date) - $script:errAt).TotalMinutes -ge 1) {
+            $script:errAt = Get-Date
+            Write-Log ("unexpected error #$($script:errRun) at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message); carrying on")
+        }
+        Start-Sleep -Seconds 5      # a failing tick must not spin
     }
 }

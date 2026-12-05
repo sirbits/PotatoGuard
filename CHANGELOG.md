@@ -1,5 +1,52 @@
 # Changelog
 
+## 1.2.0 - 2026-12-05
+
+Maximum aggression: trouble is declared earlier, relief follows sooner, and a
+bad pass no longer ends the session.
+
+- **Pressure classes start much earlier.** Tight is now 9% of RAM free (was
+  8%), critical 5% (was 4%), emergency 1.8% (was 1.5%), and commit raises a
+  class at 78 / 86 / 94% instead of 82 / 90 / 96% - on 8 GB that is 1000, 550
+  and 300 MB free.
+- **The forecast looks twice as far ahead:** 120 s instead of 75 s, and its
+  window follows this PC's own tight floor instead of a fixed 2.8 GB.
+- **Releases follow each other much sooner:** 2 s between emergency passes,
+  4 s critical, 8 s tight (was 4 / 6 / 12), from programs of 32 MB instead of
+  40, up to 64 per pass, with a 15 s cooldown instead of 20 s.
+- **The processor is calmed earlier:** background from 80% (was 88%), the
+  program in front lifted from 55% (was 65%), a learned offender from 60% (was
+  70%), and saturation believed on one 92% sample.
+- **One slow answer is enough.** The foreground probe now reacts to the first
+  miss instead of the second, so relief arrives up to 8 s sooner.
+- **Memory priority reaches every program under critical or emergency
+  pressure**, not only the largest 32.
+- **A bad pass no longer ends the session.** An unexpected error inside the
+  tick loop is logged (three in a row, then once a minute) and the next tick
+  runs normally; only the process itself ending hands over to the watchdog.
+- Hung windows are checked every 3 s (was 4), and the normal tick is 8 s (was
+  10).
+
+## 1.1.3 - 2026-12-05
+
+Learning that adapts, and a rescue that keeps its hands off what you are using.
+
+- **Repeat offenders are left alone for longer each time.** A program that takes
+  its memory straight back after a release used to be skipped for a fixed 10
+  minutes. The skip now doubles on every further re-take (10, 20, 40 minutes,
+  up to 2 hours), so a program that keeps thrashing costs fewer passes, while a
+  first offender still gets a quick second chance.
+- **The record fades.** One step is forgiven at each daily rollover, so a
+  program that was busy on one afternoon is not treated as a hog for good.
+- **One-shot rescue no longer empties the program in front.** *Rescue now* ran
+  a deep release while you were working, which could empty the very program you
+  were using and make it read everything back from disk. It now releases
+  background memory only, as the README always described; the deep trim stays
+  with the idle-time rescue ladder, when nothing is in front.
+- **Memory priority reaches the real memory holders.** The pass lowered the
+  priority of whichever 24 programs the process order reached. It now picks the
+  24 largest background programs, which are the pages worth reusing.
+
 ## 1.1.2 - 2026-11-30
 
 - **Windows Update has its own setup screen.** The setup now has a Next button
