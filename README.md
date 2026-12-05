@@ -19,6 +19,7 @@ without ever closing your work.
 **[Download](https://github.com/sirbits/PotatoGuard/releases/latest)** &nbsp;·&nbsp;
 **[Install](#install)** &nbsp;·&nbsp;
 **[What it does](#what-it-does)** &nbsp;·&nbsp;
+**[Updates](#updates)** &nbsp;·&nbsp;
 **[Settings](#settings)** &nbsp;·&nbsp;
 **[Specification](docs/SPEC.md)** &nbsp;·&nbsp;
 **[Changelog](CHANGELOG.md)**
@@ -177,7 +178,7 @@ powershell -ExecutionPolicy Bypass -File install\install.ps1
 
 ## What it does
 
-The live guardian runs as you, from sign-in, and never needs administrator rights. It is plain PowerShell: no service of its own, no telemetry, and one outbound check every six hours for a newer version - nothing about your PC is sent, and it only downloads a release you asked for.
+The live guardian runs as you, from sign-in, and never needs administrator rights. It is plain PowerShell: no service of its own, no telemetry, and nothing about your PC leaves it. Its only contact with the internet is the update check described under <a href="#updates">Updates</a>.
 
 ### Before a freeze
 
@@ -225,10 +226,6 @@ The live guardian runs as you, from sign-in, and never needs administrator right
   <tr valign="top">
     <td><strong>Leftover helpers</strong></td>
     <td>Crash reporters and tray helpers whose program is closed are ended once they have sat idle for a minute.</td>
-  </tr>
-  <tr valign="top">
-    <td><strong>New versions</strong></td>
-    <td>While the PC is idle, it asks once every six hours whether a newer version has been published, and tells you once. Choose <strong>Update now</strong> in the tray and it downloads the release, checks it against the size and SHA-256 GitHub reports, and installs it silently - no window, no administrator prompt, no reboot.</td>
   </tr>
 </table>
 
@@ -339,6 +336,41 @@ Everything is automatic, but you can ask for immediate relief in three ways:
 </table>
 
 It releases background memory, calms processor consumers for a few seconds, boosts the program you are using, repairs the desktop if it is frozen, puts every priority back, and tells you what it did. It never restarts the PC.
+
+## Updates
+
+PotatoGuard keeps itself current, so you never have to watch the download page.
+
+<table width="100%">
+  <tr valign="top">
+    <th width="260" align="left">Step</th>
+    <th align="left">What happens</th>
+  </tr>
+  <tr valign="top">
+    <td><strong>It looks</strong></td>
+    <td>While the PC is idle, and never while memory is tight, it asks GitHub once every six hours whether a newer version has been published.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>It tells you once</strong></td>
+    <td>A notification names the new version and the tray menu gains <strong>Update to X now</strong>. One announcement per version, even across restarts.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>You click</strong></td>
+    <td>It downloads that release's setup file and checks it against the byte size and SHA-256 GitHub publishes for it.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>It installs</strong></td>
+    <td>Only a matching file runs, silently, and the guardian returns on the new version: no window, no administrator prompt, no reboot. Your protected list, log and settings are kept.</td>
+  </tr>
+  <tr valign="top">
+    <td><strong>If it does not match</strong></td>
+    <td>Nothing is run. The file is deleted and the release page opens, so the decision stays yours.</td>
+  </tr>
+</table>
+
+Nothing installs without your click, and the check sends nothing but the guardian's own version number.
+
+> Updates arrive by themselves from **1.3.0** onwards. A 1.2.0 or older copy has no updater yet, so install 1.3.0 once by hand.
 
 ## Settings
 
