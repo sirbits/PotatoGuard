@@ -19,7 +19,7 @@
 #   It is still an unsigned binary: SmartScreen can ask for confirmation, and
 #   signing it with a real certificate is the only way to remove that.
 param(
-    [string]$Version = '1.4.0',
+    [string]$Version = '1.5.0',
     [string]$OutDir = (Join-Path (Split-Path $PSScriptRoot -Parent) 'dist'),
     # Sign the setup with a certificate from this account's stores. The matching
     # thumbprint must then be pinned in src\guardian.ps1 ($PINNED_THUMBPRINT),

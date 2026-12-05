@@ -1,6 +1,6 @@
 # PotatoGuard - Specification
 
-**Version:** 1.4.0
+**Version:** 1.5.0
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -316,10 +316,16 @@ program is not open, it has no window, it is not spared, and it used under
 ended; ending needs two looks a minute apart.
 
 ### FR-31 - Update notice and installation
-When the PC has been idle for a minute, is under no memory pressure, and the
-last check was at least six hours ago, the guardian asks GitHub's public release
-feed for the newest published release. If that release is newer than the running
-version, the user is told once and the tray menu shows *Update to X now*.
+When the PC has been idle for a minute, memory is neither critical nor in an
+emergency, and the last check was at least six hours ago, the guardian asks
+GitHub's public release feed for the newest published release. (Tight memory
+does not block the check: on a 4 GB PC it is the normal state, and blocking on
+it meant the check could never run.) If that release is newer than the running
+version, the tray menu shows *Update to X now* at once, and the user is told
+once, as soon as they are back at the PC (input within the last 30 s): the check
+runs while they are away, and a notice shown to an empty room is a notice lost.
+Requests carry a 10 s timeout and no progress display, which in PowerShell 5.1
+slows a download many times over.
 
 Choosing that item downloads the release's `PotatoGuard-Setup.exe` from this
 repository into `%LOCALAPPDATA%\PotatoGuard\update`, checks it against the byte
@@ -329,8 +335,8 @@ scheduled task, and the new version takes over without a reboot and without an
 administrator prompt. If the download fails, or the size or the hash is wrong,
 nothing is run: the file is deleted, the user is told, and the release page
 opens so the decision stays theirs.
-**Acceptance:** no request is made while memory is tight or the process scan was
-slow; an offline PC, a rate limit, a refusal or a tag that cannot be read is
+**Acceptance:** no request is made while memory is critical or the process
+scan was slow; the notice is shown only while the user is present; an offline PC, a rate limit, a refusal or a tag that cannot be read is
 silent and retried later; each new version is announced once, and the notice
 survives a restart; a downloaded file is never executed unless size and SHA-256
 both match the release; no installation happens without the user's click; the
@@ -404,6 +410,39 @@ that were running before are running again; a refused approval is reported as
 residue, never passed over; `-DryRun` prints the plan and changes nothing;
 `-KeepData` keeps only the data folder.
 
+### FR-37 - Foresight: learned program footprints
+Once a minute the guardian adds up the memory each program name holds and
+learns its footprint: a new high is taken at once, an old high fades by 0.5%
+per minute the program is seen below it. Names that reach 150 MB are kept (at
+most 300, largest first) in `footprints.txt`, written atomically every 10
+minutes. When a known program starts a new process or comes to the front, the
+memory it is still expected to take is its footprint minus what it holds now.
+If free memory minus that need would fall below the tight floor, the guardian
+treats the next 60 s as *heading for a shortage* and releases idle programs
+at once, before the program has asked for the memory.
+**Acceptance:** footprint rule and need rule are pure functions under test; a
+foreseen shortage is logged once per program per 2 minutes with the program,
+its footprint and free memory; an unreadable file starts empty.
+
+### FR-38 - Foresight: daily rhythm
+Each hour of the week (168 slots) learns the share of its minutes spent under
+memory pressure (tight, critical, emergency or a stall; not *heading*, which
+expectation itself widens), smoothed as
+0.7 old + 0.3 new, once the hour had at least 20 observed minutes. The table
+lives in `rhythm.txt`. When the current slot or the slot 15 minutes ahead
+holds 0.15 or more, the guardian *expects pressure*: it looks 240 s ahead
+instead of 120 s, counts free memory below 2.8 x the tight floor as heading
+instead of 2.2 x, and ticks at most every 4 s (8 s while idle).
+**Acceptance:** slot, smoothing and busy rules are pure functions under test;
+entering and leaving expectation is logged once each.
+
+### FR-39 - Foresight: fast trend
+Next to the 60 s trend of FR-2, a 15 s trend is taken from the same samples;
+the worse of the two decides the horizon, so a sudden fall is seen within
+seconds instead of being averaged away.
+**Acceptance:** with a flat minute followed by a steep 15 s fall, the fast
+trend reads the steep fall and the 60 s trend reads a smaller one.
+
 ## 6. Safety requirements
 
 - **SR-1** Never terminate a user application, except the shell per FR-10 and a
@@ -427,7 +466,7 @@ residue, never passed over; `-DryRun` prints the plan and changes nothing;
 - **SR-10** Processes with the same name as the foreground program are
   protected along with it.
 - **SR-11** The installer never leaves the guardian stopped: a failed copy
-  changes nothing, and a new version that reports no heartbeat is rolled back.
+  puts the previous files back and re-enables both scheduled tasks, and a new version that reports no heartbeat is rolled back.
 - **SR-12** No administrator action is taken without a click and a Windows
   consent prompt; a refusal changes nothing and is logged once.
 - **SR-13** Removing the program restores the PC: no folder, task, shortcut,
@@ -451,6 +490,7 @@ residue, never passed over; `-DryRun` prints the plan and changes nothing;
 | PB-10 | The busiest-program query at most once per 10 minutes, only during a storm and only while the user is away |
 | PB-11 | The weekly report is built from counters already kept; one integer per tick is the whole added cost |
 | PB-12 | The session-0 measurement runs at most once a minute, from the snapshot the tick already has |
+| PB-13 | Foresight adds one pass over the snapshot's ids per tick, one per-name sum per minute (skipped on a slow tick), and one small file write per 10 minutes and per hour |
 
 ## 8. Verification plan
 
@@ -462,7 +502,7 @@ residue, never passed over; `-DryRun` prints the plan and changes nothing;
 | V-4 | One-shot rescue works | run `guardian.ps1 -Rescue`, inspect notice path, journal and exit |
 | V-5 | Install state | task states, running process, fresh heartbeat, installed file hashes |
 | V-6 | Journal format | every line parses as JSON with required fields |
-| V-7 | Rules and maths (backoff, pressure classes, trend, update trust, report) | `tests/guardian.tests.ps1` |
+| V-7 | Rules and maths (backoff, pressure classes, trend, fast trend, footprints, rhythm, update trust, report) | `tests/guardian.tests.ps1` |
 | V-8 | Installer safety (heartbeat check, rollback copy) | `tests/guardian.tests.ps1` |
 | V-9 | Version and spec consistency | `tests/guardian.tests.ps1` |
 | V-10 | Build and tests on a clean machine | `.github/workflows/ci.yml` |
@@ -508,6 +548,9 @@ residue, never passed over; `-DryRun` prints the plan and changes nothing;
 | FR-33 | `Test-GuardianBeat`, `Restore-Previous` in `install.ps1`; `PINNED_THUMBPRINT`, `Test-PackageTrust`; `-CertThumbprint` in `make-installer.ps1` |
 | FR-34 | `$stats`, `$script:tickMs`, `Format-Report`, `Roll-Week`, `report.txt` |
 | FR-35 | `Get-DiskBusy`, `Get-TopIo`, disk block in main loop, `$script:ioStorm` |
+| FR-37 | `Get-Footprint`, `Get-ForeseenNeed`, `Load-Footprints`, `Save-Footprints`, foresight block in main loop, `footprints.txt` |
+| FR-38 | `Get-RhythmSlot`, `Get-RhythmValue`, `Test-RhythmBusy`, rhythm block in main loop, `rhythm.txt` |
+| FR-39 | `Get-Trend -window`, trend block in main loop |
 | FR-36 | `uninstall.ps1` (processes, tasks, shortcuts, folders, verification), `guardian-admin.ps1 -Undo` (start types, running services, registry), `bt-off.txt` |
 
 ## 9a. Repository layout
@@ -528,4 +571,4 @@ The setup package is flat: every file is unpacked side by side.
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **1.4.0**.
+a changelog entry. Current: **1.5.0**.
