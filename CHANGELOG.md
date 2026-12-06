@@ -1,5 +1,19 @@
 # Changelog
 
+## 1.5.1 - 2026-12-06
+
+A rescue no longer makes a stall worse. Found in a log of a PC whose mouse
+crawled while 1.2 GB of memory was free.
+
+- **A stall with memory to spare releases nothing.** The rescue used to empty
+  the biggest program on every stall, even the one you were using, and that
+  program then read 800 MB back from the disk: an 8 s stall became a 24 s
+  one. Memory is now released only when memory is short, and the program in
+  front is released only while you are away.
+- **The guardian sees a stall sooner.** It no longer runs below normal
+  priority, and runs above normal while the processor is busy and for ten
+  minutes after a stall, so a sudden 100% spike cannot starve it.
+
 ## 1.5.0 - 2026-12-05
 
 Foresight: the guardian now uses the past to act on what is about to happen,

@@ -1,6 +1,6 @@
 # PotatoGuard - Specification
 
-**Version:** 1.5.0
+**Version:** 1.5.1
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -176,7 +176,15 @@ then runs rescue levels:
 - **L3** (repeated stall within 10 min, or emergency persisting 60 s): L2 plus
   shell self-heal, a user notice naming the biggest consumers, and a journal
   entry. The level decays after 10 quiet minutes.
-**Acceptance:** level never decreases without 10 calm minutes; every escalation
+A rescue releases memory only when memory is short (tight, critical,
+emergency or heading); a stall with memory to spare gets processor relief,
+not a release, because emptying a working program makes it read everything
+back from the disk and lengthens the stall. The L3 deep pass, which also
+releases the program in front, runs only while the user has been away 60 s.
+The stall detector itself releases nothing; the ladder decides.
+**Acceptance:** level never decreases without 10 calm minutes; no rescue
+releases memory while memory is not short; no deep pass while the user is
+present (`Get-RescuePlan`, under test); every escalation
 is journaled with free/commit and top consumers.
 
 ### FR-12 - One-shot rescue
@@ -303,9 +311,10 @@ Names in `%ProgramData%\PCGuardian\protected.txt` (one per line, re-read every
 **Acceptance:** a listed program never appears in a trim or calm log line.
 
 ### FR-29 - The guardian cannot be starved
-The guardian runs at BelowNormal while the PC is calm, at Normal while
-processor use is 75% or more, and at AboveNormal while memory is critical, the
-foreground is slow or a window is hung.
+The guardian runs at Normal while the PC is calm, and at AboveNormal while
+processor use is 75% or more, memory is critical, the foreground is slow, a
+window is hung, or for 10 minutes after a stall. (BelowNormal let a sudden
+100% spike starve it for 8-24 s, so a stall was only seen once it was over.)
 **Acceptance:** the priority follows the state within one tick.
 
 ### FR-30 - Idle helpers
@@ -522,7 +531,7 @@ trend reads the steep fall and the 60 s trend reads a smaller one.
 | FR-8 | `Check-Runaways` (largest 40, 400 ms budget) |
 | FR-9 | `Check-Hung` |
 | FR-10 | `Check-Shell` |
-| FR-11 | stall detector + `Invoke-RescueLevel` |
+| FR-11 | stall detector + `Invoke-RescueLevel`, `Get-RescuePlan` |
 | FR-12 | `param(-Rescue)`, `Invoke-Rescue`, `rescue.vbs` |
 | FR-13 | `Write-Journal` |
 | FR-14 | heartbeat block, `watchdog.ps1`, `watchdog.vbs` |
@@ -571,4 +580,4 @@ The setup package is flat: every file is unpacked side by side.
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **1.5.0**.
+a changelog entry. Current: **1.5.1**.

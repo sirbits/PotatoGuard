@@ -1,4 +1,4 @@
-# PotatoGuard 1.5.0 - self-healing, maximum-aggression mode.
+# PotatoGuard 1.5.1 - self-healing, maximum-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -98,7 +98,7 @@
 
 param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then exit
 
-$VERSION = '1.5.0'
+$VERSION = '1.5.1'
 # When releases are signed, put the signing certificate's thumbprint here and a
 # setup that is not signed by it is refused (FR-33). See tools\make-installer.ps1
 # -CertThumbprint. Empty: releases are not signed, and the published size and
@@ -1789,7 +1789,19 @@ function Start-AdminRefresh {
 # ---- rescue ladder and one-shot rescue (FR-11, FR-12) --------------------
 $script:lastRescueNotice = [datetime]::MinValue
 
-function Invoke-RescueLevel($level, $procs, $now, $avail, $commit, $reason) {
+# FR-11: what a rescue may release. Memory is released only when memory is
+# short: a stall with memory to spare is a processor or disk stall, and
+# emptying a program then makes it read everything back from the disk, which
+# turned an 8 s stall into a 24 s one on this PC. The deep pass, which treats
+# the program in front as background, runs only while the user is away.
+function Get-RescuePlan($level, $memShort, $idleSeconds) {
+    return [pscustomobject]@{
+        trim = [bool]$memShort
+        deep = ($level -ge 3) -and [bool]$memShort -and ($idleSeconds -ge 60)
+    }
+}
+
+function Invoke-RescueLevel($level, $procs, $now, $avail, $commit, $reason, $memShort = $true) {
     # L1 is the periodic release in the main loop. L2 adds processor relief,
     # L3 adds a hard deep release and shell rescue. Deep trims are deliberately
     # rare so reclamation never becomes the stutter.
@@ -1801,7 +1813,8 @@ function Invoke-RescueLevel($level, $procs, $now, $avail, $commit, $reason) {
     # FR-35: while the disk is saturated a release only queues behind it, so it
     # waits. A hard emergency still acts: memory fails faster than a disk clears.
     $r = @(0, 0, '')
-    if ($level -ge 3 -or -not $script:ioStorm) { $r = Trim-Background $procs $floor ($level -ge 3) $cool }
+    $plan = Get-RescuePlan $level $memShort ([PCG]::IdleSeconds())
+    if ($plan.trim -and ($level -ge 3 -or -not $script:ioStorm)) { $r = Trim-Background $procs $floor $plan.deep $cool }
     $freed += $r[1]
     if ($level -ge 2) {
         $calmed = @(Calm-Background $procs).Count
@@ -1916,6 +1929,7 @@ $script:slowFront = 0        # ticks in a row the window in front did not answer
 $script:lastEarly = [datetime]::MinValue
 $script:lastLift = [datetime]::MinValue
 $script:selfPri = 'BelowNormal'
+$script:stallBoostUntil = [datetime]::MinValue
 $lastPressure = [datetime]::MinValue
 $script:lastUpdate = [datetime]::MinValue
 $script:lastIo = [datetime]::MinValue      # last disk sample
@@ -2228,9 +2242,7 @@ while ($true) {
                 Write-Log ("guardian woke $([int]$late) ms late: the PC was stalled; acting now")
                 Write-Journal 'stall' "woke $([int]$late) ms late; free ${avail}MB; commit ${commit}%"
                 $script:stalls.Add($now)
-                $r = Trim-Background $procs 60 $false 0
-                $stats.trims++; $stats.freedMB += $r[1]
-                $lastTrim = $now
+                $script:stallBoostUntil = $now.AddMinutes(10)    # FR-29
             }
         }
         while ($script:stalls.Count -gt 0 -and ($now - $script:stalls[0]).TotalMinutes -gt 10) { $script:stalls.RemoveAt(0) }
@@ -2318,7 +2330,7 @@ while ($true) {
         $ladderGap = if ($level -ge 3) { 30 } else { 15 }
         if ($level -gt 0 -and ($now - $script:lastRescue).TotalSeconds -ge $ladderGap) {
             $script:lastRescue = $now
-            $freed = Invoke-RescueLevel $level $procs $now $avail $commit $ladderWhy
+            $freed = Invoke-RescueLevel $level $procs $now $avail $commit $ladderWhy ($tight -or $heading -or $critical -or $emergency)
             $lastTrim = $now
             $stats.freedMB += $freed
         }
@@ -2482,8 +2494,10 @@ while ($true) {
         # seconds late at 100% processor). It steps up while there is work to do,
         # and back down the moment there is not: level with other programs while
         # the processor is busy, ahead of them only while something is wrong.
-        $wantPri = if ($critical -or $emergency -or $script:slowFront -gt 0 -or $hungSince.Count -gt 0) { 'AboveNormal' }
-                   elseif ($cpu -ge 75) { 'Normal' } else { 'BelowNormal' }
+        # 1.5.1: BelowNormal left it starved for 8-24 s when the processor
+        # jumped to 100% between two ticks, so a stall was only seen after it.
+        $wantPri = if ($critical -or $emergency -or $script:slowFront -gt 0 -or $hungSince.Count -gt 0 -or
+                       $cpu -ge 75 -or $now -lt $script:stallBoostUntil) { 'AboveNormal' } else { 'Normal' }
         if ($wantPri -ne $script:selfPri) {
             try { [System.Diagnostics.Process]::GetCurrentProcess().PriorityClass = $wantPri; $script:selfPri = $wantPri } catch {}
         }

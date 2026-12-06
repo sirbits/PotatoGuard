@@ -87,7 +87,7 @@ Check 'the payload is not signed with an unpinned certificate' `
 Write-Host '  guardian rules'
 . ([scriptblock]::Create((Get-FunctionsText $guardian @('Get-SkipMinutes', 'Get-PressureState', 'Get-SystemLoad',
     'Format-Report', 'Test-PackageTrust', 'Test-UpdateNewer', 'Get-Trend',
-    'Get-Footprint', 'Get-ForeseenNeed', 'Get-RhythmSlot', 'Get-RhythmValue', 'Test-RhythmBusy'))))
+    'Get-Footprint', 'Get-ForeseenNeed', 'Get-RhythmSlot', 'Get-RhythmValue', 'Test-RhythmBusy', 'Get-RescuePlan'))))
 
 Check 'backoff doubles and stops at two hours' `
     ((Get-SkipMinutes 1) -eq 10 -and (Get-SkipMinutes 2) -eq 20 -and (Get-SkipMinutes 3) -eq 40 -and
@@ -127,6 +127,16 @@ Check 'the minute trend reads it smaller' ($slow -lt 0 -and $slow -gt $fast) $sl
 $lone = New-Object System.Collections.Generic.List[object]
 $lone.Add(@($now, 100, 1)); $lone.Add(@($now.AddSeconds(30), 50, 1))
 Check 'a fast window with one point is unknown' ((Get-Trend $lone 1 15) -eq 0)
+
+# FR-11 (1.5.1): a stall with memory to spare releases nothing.
+$pl = Get-RescuePlan 3 $false 0
+Check 'a stall with memory to spare releases nothing' (-not $pl.trim -and -not $pl.deep)
+$pl = Get-RescuePlan 3 $true 5
+Check 'a present user is never deep-released' ($pl.trim -and -not $pl.deep)
+$pl = Get-RescuePlan 3 $true 120
+Check 'deep release only while the user is away' ($pl.trim -and $pl.deep)
+$pl = Get-RescuePlan 2 $true 120
+Check 'level 2 is never deep' ($pl.trim -and -not $pl.deep)
 
 # FR-37: footprints and foreseen need.
 Check 'a new high is taken at once' ((Get-Footprint 500 800) -eq 800)
