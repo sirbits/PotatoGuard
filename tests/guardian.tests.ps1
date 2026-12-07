@@ -139,7 +139,10 @@ $pl = Get-RescuePlan 2 $true 120
 Check 'level 2 is never deep' ($pl.trim -and -not $pl.deep)
 
 # FR-40 / FR-41
-Check 'a 100 ms answer is visible lag' ((Test-UiSlow 100) -and (Test-UiSlow -1) -and -not (Test-UiSlow 3))
+$lagSlow = 100; $lagTimeout = -1; $lagFast = 3
+Check 'a 100 ms answer is visible lag' ([bool](Test-UiSlow $lagSlow)) (Test-UiSlow $lagSlow)
+Check 'a timed-out answer is lag' ([bool](Test-UiSlow $lagTimeout)) (Test-UiSlow $lagTimeout)
+Check 'a 3 ms answer is not lag' (-not [bool](Test-UiSlow $lagFast)) (Test-UiSlow $lagFast)
 Check 'old temp files go' (Test-TempDeletable 3 $false)
 Check 'new temp files stay' (-not (Test-TempDeletable 1 $false))
 Check 'a link is never followed or deleted' (-not (Test-TempDeletable 30 $true))
