@@ -19,10 +19,10 @@ git diff --cached --quiet
 if ($LASTEXITCODE -ne 0) { git commit -q -m "PotatoGuard $ver"; if ($LASTEXITCODE -ne 0) { Fail 'commit' } } else { 'nothing new to commit' }
 
 Write-Host "`n== push"
-git push origin main 2>&1
+git push -q origin main 2>$null
 if ($LASTEXITCODE -ne 0) {
     # Allowed only when GitHub has nothing this PC has not seen (a rewritten commit).
-    git push --force-with-lease origin main 2>&1
+    git push -q --force-with-lease origin main 2>$null
     if ($LASTEXITCODE -ne 0) { Fail 'push (GitHub has commits this PC does not; run git pull first)' }
 }
 # One-time repair: v1.5.0 pointed at the commit that carried AI lines.
