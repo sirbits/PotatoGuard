@@ -87,7 +87,7 @@ Check 'the payload is not signed with an unpinned certificate' `
 Write-Host '  guardian rules'
 . ([scriptblock]::Create((Get-FunctionsText $guardian @('Get-SkipMinutes', 'Get-PressureState', 'Get-SystemLoad',
     'Format-Report', 'Test-PackageTrust', 'Test-UpdateNewer', 'Get-Trend',
-    'Get-Footprint', 'Get-ForeseenNeed', 'Get-RhythmSlot', 'Get-RhythmValue', 'Test-RhythmBusy', 'Get-RescuePlan'))))
+    'Get-Footprint', 'Get-ForeseenNeed', 'Get-RhythmSlot', 'Get-RhythmValue', 'Test-RhythmBusy', 'Get-RescuePlan', 'Test-UiSlow', 'Test-TempDeletable'))))
 
 Check 'backoff doubles and stops at two hours' `
     ((Get-SkipMinutes 1) -eq 10 -and (Get-SkipMinutes 2) -eq 20 -and (Get-SkipMinutes 3) -eq 40 -and
@@ -137,6 +137,12 @@ $pl = Get-RescuePlan 3 $true 120
 Check 'deep release only while the user is away' ($pl.trim -and $pl.deep)
 $pl = Get-RescuePlan 2 $true 120
 Check 'level 2 is never deep' ($pl.trim -and -not $pl.deep)
+
+# FR-40 / FR-41
+Check 'a 100 ms answer is visible lag' ((Test-UiSlow 100) -and (Test-UiSlow -1) -and -not (Test-UiSlow 3))
+Check 'old temp files go' (Test-TempDeletable 3 $false)
+Check 'new temp files stay' (-not (Test-TempDeletable 1 $false))
+Check 'a link is never followed or deleted' (-not (Test-TempDeletable 30 $true))
 
 # FR-37: footprints and foreseen need.
 Check 'a new high is taken at once' ((Get-Footprint 500 800) -eq 800)

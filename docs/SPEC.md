@@ -1,6 +1,6 @@
 # PotatoGuard - Specification
 
-**Version:** 1.5.1
+**Version:** 1.6.0
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -452,6 +452,24 @@ seconds instead of being averaged away.
 **Acceptance:** with a flat minute followed by a steep 15 s fall, the fast
 trend reads the steep fall and the 60 s trend reads a smaller one.
 
+### FR-40 - Lag inside a program's windows
+Every tick the guardian times the message round trip of the window in front
+and of the window under the pointer when that is another window (a panel, a
+popup, another program). 100 ms or a timeout is lag. Lag in front gives the
+FR-24 relief at once; lag under the pointer lifts that program's limits
+(FR-27) and raises it to AboveNormal until its window answers again.
+**Acceptance:** `Test-UiSlow` under test; a raised program is put back when the
+window under the pointer answers in time.
+
+### FR-41 - Temporary files
+Once a day, while the user has been away 5 minutes and the disk is calm, files
+in the user's temp folder last written 3 or more days ago are deleted, then
+empty folders of that age. Links and junctions are never followed or deleted,
+nothing outside that folder is touched, a file in use is skipped, and a pass
+stops after 2 s. The count and size are logged.
+**Acceptance:** `Test-TempDeletable` under test; no path outside
+`GetTempPath()` is ever deleted.
+
 ## 6. Safety requirements
 
 - **SR-1** Never terminate a user application, except the shell per FR-10 and a
@@ -532,6 +550,8 @@ trend reads the steep fall and the 60 s trend reads a smaller one.
 | FR-9 | `Check-Hung` |
 | FR-10 | `Check-Shell` |
 | FR-11 | stall detector + `Invoke-RescueLevel`, `Get-RescuePlan` |
+| FR-40 | `PCG.UiProbe`, `Test-UiSlow`, `$script:uiBoost`, early-warning block |
+| FR-41 | `Clean-Temp`, `Test-TempDeletable`, temp block in main loop, `temp-clean.txt` |
 | FR-12 | `param(-Rescue)`, `Invoke-Rescue`, `rescue.vbs` |
 | FR-13 | `Write-Journal` |
 | FR-14 | heartbeat block, `watchdog.ps1`, `watchdog.vbs` |
@@ -580,4 +600,4 @@ The setup package is flat: every file is unpacked side by side.
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **1.5.1**.
+a changelog entry. Current: **1.6.0**.

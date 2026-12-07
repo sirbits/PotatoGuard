@@ -1,4 +1,4 @@
-# PotatoGuard 1.5.1 - self-healing, maximum-aggression mode.
+# PotatoGuard 1.6.0 - self-healing, maximum-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -98,7 +98,7 @@
 
 param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then exit
 
-$VERSION = '1.5.1'
+$VERSION = '1.6.0'
 # When releases are signed, put the signing certificate's thumbprint here and a
 # setup that is not signed by it is refused (FR-33). See tools\make-installer.ps1
 # -CertThumbprint. Empty: releases are not signed, and the published size and
@@ -192,6 +192,34 @@ public static class PCG {
     // The wait is bounded, and a window we are not allowed to ask counts as fine.
     [DllImport("user32.dll", SetLastError = true)]
     static extern IntPtr SendMessageTimeout(IntPtr h, uint msg, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr res);
+    [StructLayout(LayoutKind.Sequential)] public struct PT { public int X; public int Y; }
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out PT p);
+    [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(PT p);
+    [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr h, uint f);
+    // FR-40: round trip in ms of one window's message queue, -1 when it timed
+    // out. A healthy UI thread answers in under 1 ms; 100 ms is visible lag.
+    static int Lag(IntPtr h, int ms) {
+        if (h == IntPtr.Zero) return 0;
+        IntPtr r; var sw = System.Diagnostics.Stopwatch.StartNew();
+        if (SendMessageTimeout(h, 0, IntPtr.Zero, IntPtr.Zero, 0x0002, (uint)ms, out r) != IntPtr.Zero) return (int)sw.ElapsedMilliseconds;
+        int e = Marshal.GetLastWin32Error();
+        return (e == 1460 || e == 0) ? -1 : 0;
+    }
+    // Front window lag, plus the lag and pid of the window under the pointer
+    // when it belongs to another window (a panel, a popup, a second program).
+    public static int UiProbe(int ms, out uint cursorPid, out int cursorLag) {
+        cursorPid = 0; cursorLag = 0;
+        try {
+            IntPtr f = GetForegroundWindow();
+            int lag = Lag(f, ms);
+            PT p;
+            if (GetCursorPos(out p)) {
+                IntPtr c = GetAncestor(WindowFromPoint(p), 2);
+                if (c != IntPtr.Zero && c != f) { GetWindowThreadProcessId(c, out cursorPid); cursorLag = Lag(c, ms); }
+            }
+            return lag;
+        } catch { return 0; }
+    }
     public static bool FrontAnswers(int ms) {
         try {
             IntPtr h = GetForegroundWindow();
@@ -1254,14 +1282,15 @@ function Restart-Stuck($name, $path, $gentle = $false) {
     # memory does nothing for it: it is blocked, not busy. Closing it and
     # starting it again is the last resort, never the first step.
     $before = @(Get-Process -Name $name -ErrorAction SilentlyContinue)
-    $stuck = @($before | Where-Object { -not $_.Responding })
+    # PB-7: IsHungAppWindow answers at once; Process.Responding can block for seconds.
+    $stuck = @($before | Where-Object { $_.MainWindowHandle -ne 0 -and [PCG]::IsHungAppWindow($_.MainWindowHandle) })
     if ($stuck.Count -eq 0) { return }
     if ($gentle) {
         # You asked for this restart, so give the program a chance to exit
         # properly (and to offer to save) before anything is forced.
         foreach ($s in $stuck) { try { [void]$s.CloseMainWindow() } catch {} }
         Start-Sleep -Seconds 3
-        $stillStuck = @(Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { -not $_.Responding })
+        $stillStuck = @(Get-Process -Name $name -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 -and [PCG]::IsHungAppWindow($_.MainWindowHandle) })
         if ($stillStuck.Count -eq 0) {
             Write-Log "$name answered the close request and was left running"
             return
@@ -1794,6 +1823,38 @@ $script:lastRescueNotice = [datetime]::MinValue
 # emptying a program then makes it read everything back from the disk, which
 # turned an 8 s stall into a 24 s one on this PC. The deep pass, which treats
 # the program in front as background, runs only while the user is away.
+function Test-UiSlow($lagMs) { return ($lagMs -lt 0 -or $lagMs -ge 100) }
+
+# FR-41: a temp file may go when it is old and not a link out of the folder.
+function Test-TempDeletable($ageDays, $isLink) { return (-not $isLink) -and ($ageDays -ge 3) }
+
+$tempCleanFile = Join-Path $dir 'temp-clean.txt'
+# FR-41: the user's temp folder only. Links are never followed, files in use
+# fail to delete and are skipped, and the pass stops at its time budget.
+function Clean-Temp($budgetMs) {
+    $root = [IO.Path]::GetTempPath().TrimEnd('\')
+    if (-not $root -or $root.Length -lt 4) { return @(0, 0) }
+    $sw = [Diagnostics.Stopwatch]::StartNew(); $n = 0; [long]$bytes = 0
+    $now = Get-Date; $dirs = New-Object System.Collections.Generic.Stack[string]; $seen = New-Object System.Collections.Generic.List[string]
+    $dirs.Push($root)
+    while ($dirs.Count -gt 0 -and $sw.ElapsedMilliseconds -lt $budgetMs) {
+        $d = $dirs.Pop()
+        try { $items = [IO.DirectoryInfo]::new($d).GetFileSystemInfos() } catch { continue }
+        foreach ($it in $items) {
+            if ($sw.ElapsedMilliseconds -ge $budgetMs) { break }
+            $link = [bool]($it.Attributes -band [IO.FileAttributes]::ReparsePoint)
+            if ($it -is [IO.DirectoryInfo]) { if (-not $link) { $dirs.Push($it.FullName); $seen.Add($it.FullName) }; continue }
+            if (-not (Test-TempDeletable ($now - $it.LastWriteTime).TotalDays $link)) { continue }
+            try { $len = $it.Length; $it.Delete(); $n++; $bytes += $len } catch {}
+        }
+    }
+    for ($i = $seen.Count - 1; $i -ge 0; $i--) {
+        try { $di = [IO.DirectoryInfo]::new($seen[$i])
+              if (($now - $di.LastWriteTime).TotalDays -ge 3 -and -not $di.EnumerateFileSystemInfos().GetEnumerator().MoveNext()) { $di.Delete() } } catch {}
+    }
+    return @($n, [int]($bytes / 1MB))
+}
+
 function Get-RescuePlan($level, $memShort, $idleSeconds) {
     return [pscustomobject]@{
         trim = [bool]$memShort
@@ -1930,6 +1991,10 @@ $script:lastEarly = [datetime]::MinValue
 $script:lastLift = [datetime]::MinValue
 $script:selfPri = 'BelowNormal'
 $script:stallBoostUntil = [datetime]::MinValue
+$script:uiBoost = @{}        # pid -> priority before a slow window under the pointer was raised
+$script:lastUiLog = [datetime]::MinValue
+$script:lastTempClean = [datetime]::MinValue
+if (Test-Path $tempCleanFile) { try { $script:lastTempClean = [datetime]::Parse((Get-Content $tempCleanFile -First 1)) } catch {} }
 $lastPressure = [datetime]::MinValue
 $script:lastUpdate = [datetime]::MinValue
 $script:lastIo = [datetime]::MinValue      # last disk sample
@@ -2144,7 +2209,31 @@ while ($true) {
         # A freeze starts as a hesitation. Seen twice in a row, the same harmless
         # relief a hang would get is given now, seconds before Windows would call
         # it "not responding".
-        if ([PCG]::FrontAnswers(150)) { $script:slowFront = 0 } else { $script:slowFront++ }
+        # FR-40: a lagging window, not only a frozen one. The window in front and
+        # the one under the pointer are both timed; 100 ms is visible lag.
+        $cPid = [uint32]0; $cLag = 0
+        $fLag = [PCG]::UiProbe(100, [ref]$cPid, [ref]$cLag)
+        if (Test-UiSlow $fLag) { $script:slowFront++ } else { $script:slowFront = 0 }
+        if ($cPid -and $cPid -ne $fr[0] -and $procs.ContainsKey([int]$cPid)) {
+            $cName = $procs[[int]$cPid].Name
+            if ((Test-UiSlow $cLag) -and $never -notcontains $cName) {
+                [void](Release-Program $cName $procs)
+                if (-not $script:uiBoost.ContainsKey([int]$cPid)) {
+                    try { $cp = $procs[[int]$cPid]
+                          if ($cp.PriorityClass -eq 'Normal' -or $cp.PriorityClass -eq 'BelowNormal') { $script:uiBoost[[int]$cPid] = "$($cp.PriorityClass)"; $cp.PriorityClass = 'AboveNormal' } } catch {}
+                }
+                if (($now - $script:lastUiLog).TotalSeconds -ge 60) {
+                    $script:lastUiLog = $now
+                    Write-Log "$cName under the pointer is slow to answer ($(if ($cLag -lt 0) { 'over 100' } else { $cLag }) ms): its limits lifted and priority raised"
+                }
+            }
+        }
+        if ($script:uiBoost.Count -gt 0 -and -not (Test-UiSlow $cLag)) {
+            foreach ($id in @($script:uiBoost.Keys)) {
+                if ($id -ne $fr[0] -and $procs.ContainsKey($id)) { try { $procs[$id].PriorityClass = $script:uiBoost[$id] } catch {} }
+                $script:uiBoost.Remove($id)
+            }
+        }
         if ($script:slowFront -ge 1 -and $fr[1]) {
             Boost-Front $procs
             $calmed = @()
@@ -2452,6 +2541,14 @@ while ($true) {
             $script:updateSeen = $script:updateTag
             try { Set-Content -Path $updateSeenFile -Value $script:updateTag } catch {}
             Show-Notice "PotatoGuard $($script:updateTag) is available" "You are running ${VERSION}. Right-click the tray icon and choose Update to $($script:updateTag) now: it downloads, checks and installs the new version by itself."
+        }
+
+        # ---- temp files (FR-41): once a day, while you are away and the disk is calm.
+        if (-not $squeezed -and -not $script:ioStorm -and $idle -ge 300 -and ($now - $script:lastTempClean).TotalHours -ge 24) {
+            $script:lastTempClean = $now
+            try { Set-Content -Path $tempCleanFile -Value $now.ToString('o') } catch {}
+            $tc = Clean-Temp 2000
+            if ($tc[0] -gt 0) { Write-Log "temp files: removed $($tc[0]) files older than 3 days ($($tc[1]) MB)" }
         }
 
         # ---- the Windows desktop itself (FR-10)

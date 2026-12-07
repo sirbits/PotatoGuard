@@ -1,8 +1,20 @@
 # Changelog
 
-## 1.5.1 - 2026-12-06
+## 1.6.0 - 2026-12-07
 
-A rescue no longer makes a stall worse. Found in a log of a PC whose mouse
+Lag inside a program's windows is caught, temp files are cleaned, and a rescue
+no longer makes a stall worse.
+
+- **Slow windows, not only frozen ones.** The window in front and the one under
+  the pointer are timed every tick; an answer slower than 100 ms gets relief at
+  once. A slow panel or popup under the pointer has its limits lifted and its
+  priority raised until it answers again.
+- **Temp files are cleaned.** Once a day, while you are away, files in your temp
+  folder older than 3 days are deleted. Files in use, links, and anything
+  outside that folder are never touched.
+- **Restarting a stuck program no longer stalls the guardian**: it now uses the
+  instant hang check instead of one that can block for seconds.
+ Found in a log of a PC whose mouse
 crawled while 1.2 GB of memory was free.
 
 - **A stall with memory to spare releases nothing.** The rescue used to empty
