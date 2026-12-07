@@ -117,20 +117,6 @@ $adminPending = Join-Path $dir 'admin-pending.txt'
 # would otherwise outlive it.
 $btMarker = Join-Path $dir 'bt-off.txt'
 
-# ELEVATION AWARENESS: Ensure guardian runs with administrative privileges
-$isAdmin = ([System.Security.Principal.WindowsPrincipal] [System.Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([System.Security.Principal.WindowsBuiltInRole] 'Administrator')
-if (-not $isAdmin) {
-    # Re-launch this script with admin privileges
-    $verb = 'RunAs'
-    $params = '-ExecutionPolicy Bypass -File \"' + $myInvocation.MyCommand.Definition + '\"'
-    $info = New-Object System.Diagnostics.ProcessStartInfo $myInvocation.Path, $params
-    $info.Verb = $verb
-    $info.UseShellExecute = $true
-    try { [System.Diagnostics.Process]::Start($info) | Out-Null } catch { exit 1 }
-    exit 0
-}
-
-# From this point onward, the guardian runs with full administrative privileges:
 :: - Can release Windows-held memory (~1.5 GB from Defender, services)
 :: - Can trim SYSTEM processes and services
 :: - Full EcoQoS and IO priority regulation
