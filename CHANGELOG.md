@@ -1,5 +1,31 @@
 # Changelog
 
+## 1.6.1 - 2026-12-08
+
+Memory and processor pressure are answered earlier and harder, and the guardian
+runs elevated so it can do the work that needs administrator rights.
+
+- **Memory is trimmed sooner and deeper.** The free-memory floors now scale to
+  the PC's RAM at 2.5% (emergency), 7% (critical) and 12% (tight), so a small
+  PC starts trimming while there is still room instead of after it is out of
+  it. Trimming runs every 4 s in tight memory (was 8) and every 10 s normally
+  (was 15), programs as small as 24 MB are trimmed in critical memory (was
+  32), and up to 200 programs are handled per pass (was 64). No program name is
+  hard-coded: everything is chosen from live process data.
+- **A busy processor is calmed sooner.** Background programs are stepped down
+  at 70% sustained (was 80%), and the program in front is raised from 45% (was
+  55%), so mouse and typing lag is answered before the queue builds up.
+- **The setup asks for administrator once.** The setup EXE now requires
+  administrator, and the guardian's sign-in task is registered with
+  `RunLevel Highest`. The elevated guardian can release memory Windows holds
+  for its own processes and trim programs running as SYSTEM; a standard user
+  falls back to a normal per-user task. One UAC acceptance, then it is
+  automatic.
+- **An install no longer aborts on the backup folder.** A `previous` folder
+  left by an earlier elevated install can be owned by Administrators, which a
+  normal install cannot delete. Refreshing the backup is now best effort: the
+  live files still install and the version check still rolls back.
+
 ## 1.6.0 - 2026-12-07
 
 Lag inside a program's windows is caught, temp files are cleaned, and a rescue

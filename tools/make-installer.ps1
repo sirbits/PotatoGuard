@@ -593,8 +593,13 @@ Set-Content -LiteralPath $csPath -Value $cs -Encoding UTF8
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 $exe = Join-Path $OutDir 'PotatoGuard-Setup.exe'
 $icon = Join-Path $here 'assets\potatoguard.ico'
+# The setup runs as administrator: it has to replace the live files and clear a
+# backup folder that an earlier elevated install may own. The manifest makes
+# Windows show one UAC prompt instead of failing with "Access denied".
+$manifest = Join-Path $here 'tools\setup.manifest'
+if (-not (Test-Path $manifest)) { throw 'tools\setup.manifest is missing; the setup would not run as administrator.' }
 
-& $csc /nologo /target:winexe /optimize+ /platform:anycpu "/win32icon:$icon" "/out:$exe" $csPath
+& $csc /nologo /target:winexe /optimize+ /platform:anycpu "/win32icon:$icon" "/win32manifest:$manifest" "/out:$exe" $csPath
 if ($LASTEXITCODE -ne 0) { throw "csc failed with exit code $LASTEXITCODE" }
 if (-not (Test-Path $exe)) { throw 'csc reported success but produced no EXE' }
 

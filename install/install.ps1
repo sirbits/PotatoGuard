@@ -72,12 +72,19 @@ foreach ($f in $files) {
 }
 
 # Keep the version that is running now, so it can be put back.
+# Best effort: a previous folder left by an earlier elevated install can be
+# owned by Administrators, which a normal install cannot delete. That must not
+# abort the install - the live files still install fine without a fresh backup.
 if (Test-Path (Join-Path $dir 'guardian.ps1')) {
-    if (Test-Path $prev) { Remove-Item -LiteralPath $prev -Recurse -Force }
-    New-Item -ItemType Directory -Force -Path $prev | Out-Null
-    foreach ($f in $files) {
-        $p = Join-Path $dir $f
-        if (Test-Path $p) { Copy-Item $p $prev -Force }
+    try {
+        if (Test-Path $prev) { Remove-Item -LiteralPath $prev -Recurse -Force -ErrorAction Stop }
+        New-Item -ItemType Directory -Force -Path $prev | Out-Null
+        foreach ($f in $files) {
+            $p = Join-Path $dir $f
+            if (Test-Path $p) { Copy-Item $p $prev -Force -ErrorAction Stop }
+        }
+    } catch {
+        '>> previous backup not refreshed (continuing): ' + $_.Exception.Message
     }
 }
 
@@ -115,8 +122,17 @@ $trigger  = New-ScheduledTaskTrigger -AtLogOn -User $me
 # watchdog restarts it only if its heartbeat goes stale. Nothing polls it.
 $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) `
     -RestartCount 999 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable -MultipleInstances IgnoreNew
-Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $settings -Force `
-    -Description 'PotatoGuard: keeps this PC responsive. Log: %ProgramData%\PCGuardian\guardian.log' | Out-Null
+# Run the live guardian elevated (RunLevel Highest) so it can also release
+# Windows-held memory and trim SYSTEM processes - the freeze-prevention work
+# that needs administrator rights. If that cannot be registered (for example a
+# standard user), fall back to a normal per-user task so the guardian still runs.
+$runDesc = 'PotatoGuard: keeps this PC responsive. Log: %ProgramData%\PCGuardian\guardian.log'
+try {
+    $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Highest
+    Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force -Description $runDesc | Out-Null
+} catch {
+    Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $settings -Force -Description $runDesc | Out-Null
+}
 
 $beat = Join-Path $dir 'heartbeat.txt'
 $startedAt = Get-Date
