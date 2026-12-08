@@ -1,6 +1,6 @@
 # PotatoGuard - Specification
 
-**Version:** 1.6.0
+**Version:** 1.6.1
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -600,4 +600,4 @@ The setup package is flat: every file is unpacked side by side.
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **1.6.0**.
+a changelog entry. Current: **1.6.1**.
