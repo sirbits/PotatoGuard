@@ -1,4 +1,4 @@
-# PotatoGuard 1.6.1 - self-healing, maximum-aggression mode.
+# PotatoGuard 1.6.2 - self-healing, maximum-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -98,7 +98,7 @@
 
 param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then exit
 
-$VERSION = '1.6.1'
+$VERSION = '1.6.2'
 # When releases are signed, put the signing certificate's thumbprint here and a
 # setup that is not signed by it is refused (FR-33). See tools\make-installer.ps1
 # -CertThumbprint. Empty: releases are not signed, and the published size and

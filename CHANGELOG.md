@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.6.2 - 2026-12-08
+
+Same behaviour as 1.6.1, under a version number of its own.
+
+- **The fixed setup can now be told apart by version.** The 1.6.1 setup was
+  rebuilt and uploaded over the releases already published, so a download could
+  not be distinguished from the earlier, broken build except by its hash. 1.6.2
+  is that same guardian and installer re-issued, and the version it reports
+  identifies it: the setup asks for administrator once, the guardian's sign-in
+  task runs at `RunLevel Highest`, and the aggressive memory and processor
+  thresholds from 1.6.1 are unchanged.
+- **The older release downloads carry the fixed setup too.** The asset on the
+  1.5.0 release page was replaced, so a link to an old release no longer serves
+  the build that failed to start.
+
 ## 1.6.1 - 2026-12-08
 
 Memory and processor pressure are answered earlier and harder, and the guardian
