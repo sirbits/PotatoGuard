@@ -47,7 +47,12 @@ if ($LASTEXITCODE -eq 0) {
     # tag that is not behind main.
     $head = git rev-parse HEAD
     $tagCommit = git rev-parse -q --verify "v$ver^{commit}"
-    if ($tagCommit -and $tagCommit -ne $head -and (git merge-base --is-ancestor $tagCommit $head; $LASTEXITCODE -eq 0)) {
+    $behind = $false
+    if ($tagCommit -and $tagCommit -ne $head) {
+        git merge-base --is-ancestor $tagCommit $head 2>$null
+        $behind = ($LASTEXITCODE -eq 0)
+    }
+    if ($behind) {
         git tag -f "v$ver" $head | Out-Null
         git push --force origin "v$ver" 2>&1 | Out-Null
     }
