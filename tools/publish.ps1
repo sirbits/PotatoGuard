@@ -32,12 +32,28 @@ if ((git rev-parse -q --verify 'v1.5.0^{commit}') -like '1e905b4*') {
 }
 
 Write-Host "`n== release v$ver"
+$notes = ([regex]"(?s)## $([regex]::Escape($ver)) .*?(?=\r?\n## |\z)").Match((Get-Content CHANGELOG.md -Raw)).Value
+if (-not $notes) { $notes = "PotatoGuard $ver" }
+$nf = Join-Path $env:TEMP 'pg-notes.md'; Set-Content $nf $notes
 gh release view "v$ver" *> $null
-if ($LASTEXITCODE -eq 0) { "v$ver is already released; nothing to do" }
+if ($LASTEXITCODE -eq 0) {
+    # The release already exists, so its setup asset is from an earlier build.
+    # Replace the asset as well: leaving it would keep serving an old EXE from
+    # the release page while main and the local build moved on.
+    gh release upload "v$ver" dist\PotatoGuard-Setup.exe --clobber
+    if ($LASTEXITCODE -ne 0) { Fail 'release upload' }
+    gh release edit "v$ver" --notes-file $nf *> $null
+    # Point the tag at what was just pushed, but only forward: never rewrite a
+    # tag that is not behind main.
+    $head = git rev-parse HEAD
+    $tagCommit = git rev-parse -q --verify "v$ver^{commit}"
+    if ($tagCommit -and $tagCommit -ne $head -and (git merge-base --is-ancestor $tagCommit $head; $LASTEXITCODE -eq 0)) {
+        git tag -f "v$ver" $head | Out-Null
+        git push --force origin "v$ver" 2>&1 | Out-Null
+    }
+    "v$ver was already released; the setup asset was replaced"
+}
 else {
-    $notes = ([regex]"(?s)## $([regex]::Escape($ver)) .*?(?=\r?\n## |\z)").Match((Get-Content CHANGELOG.md -Raw)).Value
-    if (-not $notes) { $notes = "PotatoGuard $ver" }
-    $nf = Join-Path $env:TEMP 'pg-notes.md'; Set-Content $nf $notes
     gh release create "v$ver" dist\PotatoGuard-Setup.exe --target main --title "PotatoGuard $ver" --notes-file $nf
     if ($LASTEXITCODE -ne 0) { Fail 'release (is gh signed in? run: gh auth login)' }
 }
