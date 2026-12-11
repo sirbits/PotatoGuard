@@ -1,6 +1,6 @@
 # PotatoGuard - Specification
 
-**Version:** 1.6.3
+**Version:** 1.7.0
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -485,6 +485,21 @@ set for the next 2 minutes (logged at most once a minute).
 **Acceptance:** `Test-PointerAtRisk` under test; no `PriorityClass = 'Idle'`
 in the guardian; `WUDFHost` on the never-touch list.
 
+### FR-43 - Pointer lag, measured
+The guardian keeps a low-level mouse hook on a thread of its own at the top
+priority. Windows stamps each mouse and touchpad move with the time it
+happened; the hook, installed last and so called first, counts the moves and
+those that reached it 100 ms or more late, and the worst wait. Touch, pen and
+injected moves are not counted. Each tick the counts are judged: under 5 moves
+is no verdict; 3+ late moves that are 10%+ of all, or 2+ late with one of
+500 ms+, is lag. Lag runs the FR-42 pointer rescue at once; lag on the next tick
+as well lifts every background limit. Three late moves end the guardian's sleep
+early. The hook never blocks, is re-installed every minute in case Windows
+dropped it, its code is touched after the guardian trims itself, and a file
+named `no-pointer-watch` beside the log turns it off.
+**Acceptance:** `Get-PointerVerdict` under test; a live check with a slow hook
+counts the late moves and with no hook counts none.
+
 ## 6. Safety requirements
 
 - **SR-1** Never terminate a user application, except the shell per FR-10 and a
@@ -567,6 +582,7 @@ in the guardian; `WUDFHost` on the never-touch list.
 | FR-11 | stall detector + `Invoke-RescueLevel`, `Get-RescuePlan` |
 | FR-40 | `PCG.UiProbe`, `Test-UiSlow`, `$script:uiBoost`, early-warning block |
 | FR-41 | `Clean-Temp`, `Test-TempDeletable`, temp block in main loop, `temp-clean.txt` |
+| FR-43 | `PointerWatch` (hook thread), `Get-PointerVerdict`, pointer block and sleep break in main loop, `no-pointer-watch` |
 | FR-42 | `$never` pointer path, `Test-PointerSafe`, `Test-PointerAtRisk`, `Rescue-Pointer`, pointer block in main loop |
 | FR-12 | `param(-Rescue)`, `Invoke-Rescue`, `rescue.vbs` |
 | FR-13 | `Write-Journal` |
@@ -616,4 +632,4 @@ The setup package is flat: every file is unpacked side by side.
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **1.6.3**.
+a changelog entry. Current: **1.7.0**.

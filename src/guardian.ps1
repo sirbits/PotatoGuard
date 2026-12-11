@@ -1,4 +1,4 @@
-# PotatoGuard 1.6.3 - self-healing, maximum-aggression mode.
+# PotatoGuard 1.7.0 - self-healing, maximum-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -98,7 +98,7 @@
 
 param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then exit
 
-$VERSION = '1.6.3'
+$VERSION = '1.7.0'
 # When releases are signed, put the signing certificate's thumbprint here and a
 # setup that is not signed by it is refused (FR-33). See tools\make-installer.ps1
 # -CertThumbprint. Empty: releases are not signed, and the published size and
@@ -369,6 +369,95 @@ public static class PCG {
 Add-Type -TypeDefinition $pcgSource -ReferencedAssemblies 'System.dll'
 Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
+
+# ---- FR-43: pointer lag sensor ---------------------------------------------
+# Windows stamps every mouse and touchpad event with the time it happened, then
+# passes it through each low-level mouse hook before the pointer moves. This
+# hook is installed last, so it is called first: the gap between that stamp
+# and now is how long the pointer waited (behind a starved hook or a stalled
+# input thread). The hook runs on its own thread at the top priority, does a
+# subtraction and a few additions, and never blocks; Windows' own timeout and a
+# re-hook every minute bound any risk. Touch and pen events are not counted.
+# Turned off by a file named no-pointer-watch beside the log.
+$pointerSource = @'
+using System;
+using System.Threading;
+using System.Runtime.InteropServices;
+public static class PointerWatch {
+    delegate IntPtr HookProc(int code, IntPtr w, IntPtr l);
+    [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr h; public uint msg; public IntPtr w; public IntPtr l; public uint t; public int x; public int y; }
+    [DllImport("user32.dll", SetLastError = true)] static extern IntPtr SetWindowsHookEx(int id, HookProc fn, IntPtr mod, uint tid);
+    [DllImport("user32.dll")] static extern bool UnhookWindowsHookEx(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr CallNextHookEx(IntPtr h, int code, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] static extern int GetMessage(out MSG m, IntPtr h, uint a, uint b);
+    [DllImport("user32.dll")] static extern IntPtr SetTimer(IntPtr h, IntPtr id, uint ms, IntPtr fn);
+    [DllImport("kernel32.dll")] static extern IntPtr GetModuleHandle(string name);
+    [DllImport("kernel32.dll")] static extern IntPtr GetCurrentThread();
+    [DllImport("kernel32.dll")] static extern bool SetThreadPriority(IntPtr t, int p);
+    static HookProc proc;                     // kept alive: the hook calls it
+    static IntPtr hook = IntPtr.Zero;
+    static Thread thread;
+    static readonly ManualResetEvent ready = new ManualResetEvent(false);
+    static readonly object gate = new object();
+    static int moves, slow, maxMs;
+    static readonly IntPtr fake = Marshal.AllocHGlobal(32);
+    public static volatile bool Running;
+    public static bool IncludeInjected;       // tests only: SendInput events are injected
+    public static bool Start() {
+        if (thread != null) return Running;
+        thread = new Thread(Loop); thread.IsBackground = true; thread.Start();
+        ready.WaitOne(3000);
+        return Running;
+    }
+    static IntPtr Hook() { return SetWindowsHookEx(14, proc, GetModuleHandle(null), 0); }   // WH_MOUSE_LL
+    static void Loop() {
+        SetThreadPriority(GetCurrentThread(), 15);                    // time critical
+        proc = Callback;
+        hook = Hook();
+        Running = hook != IntPtr.Zero;
+        ready.Set();
+        if (!Running) return;
+        SetTimer(IntPtr.Zero, IntPtr.Zero, 60000, IntPtr.Zero);
+        MSG m;
+        while (GetMessage(out m, IntPtr.Zero, 0, 0) > 0) {
+            if (m.msg == 0x113) {             // WM_TIMER: re-hook, in case Windows dropped it
+                IntPtr h = Hook();
+                if (h != IntPtr.Zero) { UnhookWindowsHookEx(hook); hook = h; }
+            }
+        }
+    }
+    static IntPtr Callback(int code, IntPtr w, IntPtr l) {
+        try {
+            if (code >= 0 && (int)w == 0x200 && l != IntPtr.Zero) {         // WM_MOUSEMOVE
+                int flags = Marshal.ReadInt32(l, 12);
+                int time = Marshal.ReadInt32(l, 16);
+                long extra = Marshal.ReadIntPtr(l, IntPtr.Size == 8 ? 24 : 20).ToInt64();
+                bool touch = (extra & 0xFFFFFF00L) == 0xFF515700L;           // touch or pen
+                if (!touch && ((flags & 1) == 0 || IncludeInjected)) {
+                    int d = Environment.TickCount - time;
+                    if (d < 0 || d > 600000) d = 0;
+                    lock (gate) { moves++; if (d >= 100) slow++; if (d > maxMs) maxMs = d; }
+                }
+            }
+        } catch { }
+        return CallNextHookEx(IntPtr.Zero, code, w, l);
+    }
+    // moves, slow moves (100 ms+), worst wait in ms since the last call; resets.
+    public static int[] Take() { lock (gate) { int[] r = { moves, slow, maxMs }; moves = 0; slow = 0; maxMs = 0; return r; } }
+    public static int SlowSoFar() { lock (gate) { return slow; } }
+    // Runs the hook's code path once, so it is back in memory after a trim.
+    public static void Warm() {
+        Marshal.WriteInt32(fake, 12, 1);                                   // injected
+        Marshal.WriteIntPtr(fake, IntPtr.Size == 8 ? 24 : 20, (IntPtr)0xFF515700L);   // and marked as touch: never counted
+        Callback(0, (IntPtr)0x200, fake);
+    }
+}
+'@
+$script:ptrWatch = $false
+$script:ptrLagRun = 0
+if (-not (Test-Path (Join-Path $dir 'no-pointer-watch'))) {
+    try { Add-Type -TypeDefinition $pointerSource; $script:ptrWatch = [PointerWatch]::Start() } catch {}
+}
 
 function Write-Log($text) {
     try {
@@ -956,6 +1045,14 @@ function Test-PointerSafe { return (Get-Date) -lt $script:pointerSafeUntil }
 function Test-PointerAtRisk($idleSec, $lateMs, $cpuPct) {
     if ($idleSec -gt 5) { return $false }          # nobody is moving the pointer
     return ($lateMs -ge 1500) -or ($cpuPct -ge 95)
+}
+
+# FR-43, pure, under test: 'none' (too few moves to judge), 'ok' or 'lag'.
+function Get-PointerVerdict($moves, $slow, $maxMs) {
+    if ($moves -lt 5) { return 'none' }
+    if ($slow -ge 3 -and ($slow * 10) -ge $moves) { return 'lag' }   # 10%+ of moves 100 ms late
+    if ($slow -ge 2 -and $maxMs -ge 500) { return 'lag' }            # the pointer froze
+    return 'ok'
 }
 
 function Rescue-Pointer($procs, $why) {
@@ -2398,6 +2495,25 @@ while ($true) {
         if (Test-PointerAtRisk ([PCG]::IdleSeconds()) $ptrLate $cpu) {
             Rescue-Pointer $procs ("{0}% processor, tick {1} ms late" -f $cpu, [int][math]::Max(0, $ptrLate))
         }
+        # FR-43: the pointer's own measured wait. First lag: lift efficiency
+        # mode and core limits. Still lagging next tick: lift every limit.
+        if ($script:ptrWatch) {
+            $pw = [PointerWatch]::Take()
+            $pv = Get-PointerVerdict $pw[0] $pw[1] $pw[2]
+            if ($pv -eq 'lag') {
+                $script:ptrLagRun++
+                $why = "pointer measured lagging: $($pw[1]) of $($pw[0]) moves 100 ms+ late, worst $($pw[2]) ms"
+                Rescue-Pointer $procs $why
+                if ($script:ptrLagRun -ge 2) {
+                    $n = Restore-Priorities $procs
+                    foreach ($id in @($throttled.Keys)) {
+                        if ($procs.ContainsKey($id)) { try { $procs[$id].PriorityClass = $throttled[$id] } catch {} }
+                        $throttled.Remove($id)
+                    }
+                    if ($script:ptrLagRun -eq 2) { Write-Log "pointer still lagging ($why): every background limit lifted ($n programs)" }
+                }
+            } elseif ($pv -eq 'ok') { $script:ptrLagRun = 0 }
+        }
         $script:lastTick = Get-Date
 
         # ---- rhythm (FR-38): which hours of the week usually bring pressure.
@@ -2626,6 +2742,7 @@ while ($true) {
             try {
                 $selfProc = [System.Diagnostics.Process]::GetCurrentProcess()
                 [void][PCG]::EmptyWorkingSet($selfProc.Handle)
+                if ($script:ptrWatch) { [PointerWatch]::Warm() }    # FR-43: hook code back in memory
             } catch {}
             [GC]::Collect()
             if ($skipUntil.Count -gt 0) {
@@ -2673,6 +2790,7 @@ while ($true) {
         # balloon tips stay responsive without a second process or a busy loop.
         $wake = (Get-Date).AddSeconds($sleep)
         while ((Get-Date) -lt $wake) {
+            if ($script:ptrWatch -and [PointerWatch]::SlowSoFar() -ge 3) { break }   # FR-43: act now
             [System.Windows.Forms.Application]::DoEvents()
             Start-Sleep -Milliseconds 200
         }

@@ -87,7 +87,7 @@ Check 'the payload is not signed with an unpinned certificate' `
 Write-Host '  guardian rules'
 . ([scriptblock]::Create((Get-FunctionsText $guardian @('Get-SkipMinutes', 'Get-PressureState', 'Get-SystemLoad',
     'Format-Report', 'Test-PackageTrust', 'Test-UpdateNewer', 'Get-Trend',
-    'Get-Footprint', 'Get-ForeseenNeed', 'Get-RhythmSlot', 'Get-RhythmValue', 'Test-RhythmBusy', 'Get-RescuePlan', 'Test-UiSlow', 'Test-TempDeletable', 'Test-PointerAtRisk'))))
+    'Get-Footprint', 'Get-ForeseenNeed', 'Get-RhythmSlot', 'Get-RhythmValue', 'Test-RhythmBusy', 'Get-RescuePlan', 'Test-UiSlow', 'Test-TempDeletable', 'Test-PointerAtRisk', 'Get-PointerVerdict'))))
 
 Check 'backoff doubles and stops at two hours' `
     ((Get-SkipMinutes 1) -eq 10 -and (Get-SkipMinutes 2) -eq 20 -and (Get-SkipMinutes 3) -eq 40 -and
@@ -155,6 +155,12 @@ Check 'no pointer rescue on a calm PC' (-not (Test-PointerAtRisk 0 100 50))
 $gSrc = Get-Content $guardian -Raw
 Check 'no program is ever dropped to the Idle priority class' (-not ($gSrc -match "PriorityClass = 'Idle'"))
 Check 'touchpad and HID driver hosts are never touched' ($gSrc -match "'WUDFHost'" -and $gSrc -match "'SynTPEnh'")
+# FR-43: the measured pointer.
+Check 'too few moves give no verdict' ((Get-PointerVerdict 3 3 900) -eq 'none')
+Check 'smooth moves are fine' ((Get-PointerVerdict 200 1 150) -eq 'ok')
+Check 'many late moves are lag' ((Get-PointerVerdict 40 6 180) -eq 'lag')
+Check 'a frozen pointer is lag' ((Get-PointerVerdict 100 2 800) -eq 'lag')
+Check 'a few late moves among many are not lag' ((Get-PointerVerdict 300 4 200) -eq 'ok')
 
 # FR-37: footprints and foreseen need.
 Check 'a new high is taken at once' ((Get-Footprint 500 800) -eq 800)

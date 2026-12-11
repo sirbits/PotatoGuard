@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.7.0 - 2026-12-11
+
+- **PotatoGuard now measures pointer lag itself.** A tiny mouse sensor on a
+  top-priority thread times how late each mouse and touchpad move reaches
+  Windows. When moves arrive 100 ms or more late, the pointer rescue runs at
+  once; if the lag continues, every background limit is lifted. The guardian
+  wakes early instead of waiting for its next check. Touch and pen input are
+  not counted. Turn it off with a file named `no-pointer-watch` beside the log
+  (FR-43).
+
 ## 1.6.3 - 2026-12-11
 
 - **The mouse and touchpad pointer no longer lags, jumps or disappears.** Under
