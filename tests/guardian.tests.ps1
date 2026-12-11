@@ -87,7 +87,7 @@ Check 'the payload is not signed with an unpinned certificate' `
 Write-Host '  guardian rules'
 . ([scriptblock]::Create((Get-FunctionsText $guardian @('Get-SkipMinutes', 'Get-PressureState', 'Get-SystemLoad',
     'Format-Report', 'Test-PackageTrust', 'Test-UpdateNewer', 'Get-Trend',
-    'Get-Footprint', 'Get-ForeseenNeed', 'Get-RhythmSlot', 'Get-RhythmValue', 'Test-RhythmBusy', 'Get-RescuePlan', 'Test-UiSlow', 'Test-TempDeletable'))))
+    'Get-Footprint', 'Get-ForeseenNeed', 'Get-RhythmSlot', 'Get-RhythmValue', 'Test-RhythmBusy', 'Get-RescuePlan', 'Test-UiSlow', 'Test-TempDeletable', 'Test-PointerAtRisk'))))
 
 Check 'backoff doubles and stops at two hours' `
     ((Get-SkipMinutes 1) -eq 10 -and (Get-SkipMinutes 2) -eq 20 -and (Get-SkipMinutes 3) -eq 40 -and
@@ -146,6 +146,15 @@ Check 'a 3 ms answer is not lag' (-not [bool](Test-UiSlow $lagFast)) (Test-UiSlo
 Check 'old temp files go' (Test-TempDeletable 3 $false)
 Check 'new temp files stay' (-not (Test-TempDeletable 1 $false))
 Check 'a link is never followed or deleted' (-not (Test-TempDeletable 30 $true))
+
+# FR-42: the pointer always answers.
+Check 'pointer rescue when in use and the processor is full' (Test-PointerAtRisk 1 0 97)
+Check 'pointer rescue when in use and the guardian woke late' (Test-PointerAtRisk 0 2000 40)
+Check 'no pointer rescue when nobody is at the PC' (-not (Test-PointerAtRisk 30 5000 100))
+Check 'no pointer rescue on a calm PC' (-not (Test-PointerAtRisk 0 100 50))
+$gSrc = Get-Content $guardian -Raw
+Check 'no program is ever dropped to the Idle priority class' (-not ($gSrc -match "PriorityClass = 'Idle'"))
+Check 'touchpad and HID driver hosts are never touched' ($gSrc -match "'WUDFHost'" -and $gSrc -match "'SynTPEnh'")
 
 # FR-37: footprints and foreseen need.
 Check 'a new high is taken at once' ((Get-Footprint 500 800) -eq 800)

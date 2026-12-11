@@ -1,4 +1,4 @@
-# PotatoGuard 1.6.2 - self-healing, maximum-aggression mode.
+# PotatoGuard 1.6.3 - self-healing, maximum-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -98,7 +98,7 @@
 
 param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then exit
 
-$VERSION = '1.6.2'
+$VERSION = '1.6.3'
 # When releases are signed, put the signing certificate's thumbprint here and a
 # setup that is not signed by it is refused (FR-33). See tools\make-installer.ps1
 # -CertThumbprint. Empty: releases are not signed, and the published size and
@@ -402,6 +402,7 @@ $script:updateUrl = ''      # its release page
 $script:restartTarget = $null
 $script:rescueRequested = $false
 $script:updateRequested = $false
+$script:balloonUpdate = $false   # FR-31: the balloon on screen is the update offer
 $script:reliefRequested = $false
 $script:adminRequested = $false
 
@@ -412,6 +413,9 @@ function Initialize-Tray {
     try {
         if ($script:tray) { return }
         $script:tray = New-Object System.Windows.Forms.NotifyIcon
+        # FR-31: one click on the update pop-up installs it. Like the menu item,
+        # the click only sets a flag; the loop does the download.
+        $script:tray.Add_BalloonTipClicked({ if ($script:balloonUpdate) { $script:updateRequested = $true; $script:balloonUpdate = $false } })
         # The menu is built before anything that can fail: previously a bad icon
         # path threw out of this function after the tray existed, so the menu was
         # never built, every later call returned early, and the tray silently had
@@ -503,12 +507,14 @@ function Set-TrayText($text) {
     }
 }
 
-function Show-Notice($title, $text) {
+function Show-Notice($title, $text, $isUpdate = $false) {
     try {
         Initialize-Tray
         if (-not $script:tray) { return }
         $script:tray.Visible = $true
-        $script:tray.ShowBalloonTip(12000, $title, $text, [System.Windows.Forms.ToolTipIcon]::Warning)
+        $script:balloonUpdate = [bool]$isUpdate
+        $icon = if ($isUpdate) { [System.Windows.Forms.ToolTipIcon]::Info } else { [System.Windows.Forms.ToolTipIcon]::Warning }
+        $script:tray.ShowBalloonTip(30000, $title, $text, $icon)
     } catch {}
 }
 
@@ -516,7 +522,13 @@ function Show-Notice($title, $text) {
 $never = 'System','Idle','Registry','smss','csrss','wininit','services','lsass','winlogon','dwm',
          'fontdrvhost','Memory Compression','MsMpEng','audiodg','explorer','ctfmon','TextInputHost',
          'ShellExperienceHost','StartMenuExperienceHost','SearchHost','sihost','powershell','wscript',
-         'svchost','conhost','ProcessLasso','ProcessGovernor'
+         'svchost','conhost','ProcessLasso','ProcessGovernor',
+         # FR-42: the pointer path. Touchpad, pen and HID drivers run in WUDFHost
+         # and in the vendor helpers below; a trimmed or lowered one makes the
+         # pointer lag, jump or vanish while touch still works.
+         'WUDFHost','SynTPEnh','SynTPHelper','SynTPEnhService','ETDCtrl','ETDService','ETDTouch',
+         'Apoint','ApMsgFwd','HidMonitorSvc','DellTPad','DellTouchpad','PenService',
+         'TabTip','TouchpadService','LogiOptions','logioptionsplus_agent'
 
 # Programs you never want touched: one name per line (no .exe), re-read every
 # 10 minutes. A build, a recording or a call belongs here.
@@ -928,6 +940,46 @@ function Check-Growth($procs, $now, $totalMB) {
     }
 }
 
+# ---- FR-42: the pointer always answers ------------------------------------
+# A touchpad or mouse move passes through every low-level mouse hook before the
+# pointer moves; touch input does not. A background program that holds such a
+# hook and is starved (efficiency mode, off a core, at the bottom of the queue)
+# makes the pointer lag, jump or vanish while the touch screen still works.
+# While the user is at the PC and it is under strain, efficiency mode and core
+# limits are lifted at once and none are set for the next 2 minutes.
+$script:pointerSafeUntil = [datetime]::MinValue
+$script:pointerLogAt = [datetime]::MinValue
+
+function Test-PointerSafe { return (Get-Date) -lt $script:pointerSafeUntil }
+
+# Pure decision, under test: idle seconds, tick lateness in ms, processor %.
+function Test-PointerAtRisk($idleSec, $lateMs, $cpuPct) {
+    if ($idleSec -gt 5) { return $false }          # nobody is moving the pointer
+    return ($lateMs -ge 1500) -or ($cpuPct -ge 95)
+}
+
+function Rescue-Pointer($procs, $why) {
+    $script:pointerSafeUntil = (Get-Date).AddMinutes(2)
+    $n = 0
+    foreach ($id in @($affSet.Keys)) {
+        $p = $null; if ($procs.ContainsKey($id)) { $p = $procs[$id] }
+        Restore-Cores $id $p; $n++
+    }
+    foreach ($id in @($ecoSet.Keys) + @($throttled.Keys)) {
+        if (-not $procs.ContainsKey($id)) { continue }
+        try { if ([PCG]::Eco($procs[$id].Handle, $false)) { $n++ } } catch {}
+    }
+    $ecoSet.Clear()
+    foreach ($id in @($throttled.Keys)) {
+        if (-not $procs.ContainsKey($id)) { continue }
+        try { if ("$($procs[$id].PriorityClass)" -eq 'Idle') { $procs[$id].PriorityClass = 'BelowNormal' } } catch {}
+    }
+    if ($n -gt 0 -and ((Get-Date) - $script:pointerLogAt).TotalSeconds -ge 60) {
+        $script:pointerLogAt = Get-Date
+        Write-Log "pointer rescue ($why): lifted efficiency mode and core limits on $n background programs so the mouse and touchpad answer"
+    }
+}
+
 function Calm-Background($procs, $only = $null) {
     # $only: a set of program names; when given, nothing else is touched (the
     # early step for learned repeat offenders, below full saturation).
@@ -966,14 +1018,18 @@ function Calm-Background($procs, $only = $null) {
             # CPU and disk priority and keep it in efficiency mode.
             $escalated = $false
             try {
-                if ($p.PriorityClass -ne 'Idle') { $p.PriorityClass = 'Idle'; $escalated = $true }
-                if ([PCG]::Eco($p.Handle, $true)) { $ecoSet[$p.Id] = $true }
+                # FR-42: never the Idle priority class. A starved program that
+                # holds a low-level mouse hook makes Windows wait on it for every
+                # pointer move. BelowNormal still yields to the program in front.
                 if ([PCG]::IoPriority($p.Handle, 0)) { $escalated = $true }
-                if (Limit-Cores $p) { $escalated = $true }
+                if (-not (Test-PointerSafe)) {
+                    if ([PCG]::Eco($p.Handle, $true)) { $ecoSet[$p.Id] = $true }
+                    if (Limit-Cores $p) { $escalated = $true }
+                }
             } catch {}
             if ($escalated) {
                 $bgMode[$p.Id] = $true; $names += $p.Name
-                Write-Log "$($p.Name) kept saturating the processor in the background: lowest CPU and disk priority, kept off the first core"
+                Write-Log "$($p.Name) kept saturating the processor in the background: lowest disk priority, kept off the first core"
             }
             continue
         }
@@ -984,7 +1040,7 @@ function Calm-Background($procs, $only = $null) {
                 $p.PriorityClass = 'BelowNormal'
                 $done = $true
             }
-            if ([PCG]::Eco($p.Handle, $true)) { $ecoSet[$p.Id] = $true; $done = $true }
+            if (-not (Test-PointerSafe) -and [PCG]::Eco($p.Handle, $true)) { $ecoSet[$p.Id] = $true; $done = $true }
             if ($done) { $names += $p.Name }
         } catch {}
     }
@@ -1591,9 +1647,9 @@ function Check-Runaways($procs) {
             if ($runCount[$p.Id] -ge 4 -and -not $throttled.ContainsKey($p.Id)) {
                 try {
                     $throttled[$p.Id] = "$($p.PriorityClass)"
-                    $p.PriorityClass = 'Idle'
-                    [void][PCG]::Eco($p.Handle, $true)
-                    Write-Log "$($p.Name) kept a processor core busy for 4 minutes in the background: throttled to lowest priority"
+                    $p.PriorityClass = 'BelowNormal'                     # FR-42: never Idle
+                    if (-not (Test-PointerSafe)) { [void][PCG]::Eco($p.Handle, $true) }
+                    Write-Log "$($p.Name) kept a processor core busy for 4 minutes in the background: throttled to below-normal priority"
                 } catch {}
             }
         } else {
@@ -2335,6 +2391,13 @@ while ($true) {
             }
         }
         while ($script:stalls.Count -gt 0 -and ($now - $script:stalls[0]).TotalMinutes -gt 10) { $script:stalls.RemoveAt(0) }
+        # FR-42: someone is using the pointer while the PC strains: free it first.
+        $ptrLate = 0
+        if ($script:lastTick) { $ptrLate = ($tickStart - $script:lastTick).TotalMilliseconds - ($sleep * 1000) }
+        if ($ptrLate -gt 120000) { $ptrLate = 0 }
+        if (Test-PointerAtRisk ([PCG]::IdleSeconds()) $ptrLate $cpu) {
+            Rescue-Pointer $procs ("{0}% processor, tick {1} ms late" -f $cpu, [int][math]::Max(0, $ptrLate))
+        }
         $script:lastTick = Get-Date
 
         # ---- rhythm (FR-38): which hours of the week usually bring pressure.
@@ -2540,7 +2603,7 @@ while ($true) {
             $script:updateNoticeDue = $false
             $script:updateSeen = $script:updateTag
             try { Set-Content -Path $updateSeenFile -Value $script:updateTag } catch {}
-            Show-Notice "PotatoGuard $($script:updateTag) is available" "You are running ${VERSION}. Right-click the tray icon and choose Update to $($script:updateTag) now: it downloads, checks and installs the new version by itself."
+            Show-Notice "PotatoGuard $($script:updateTag) is ready - click to update" "You are running ${VERSION}. Click here and it downloads, checks and installs the new version by itself. (Or later: right-click the tray icon, Update to $($script:updateTag) now.)" $true
         }
 
         # ---- temp files (FR-41): once a day, while you are away and the disk is calm.

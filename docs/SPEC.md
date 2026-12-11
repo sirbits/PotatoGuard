@@ -1,6 +1,6 @@
 # PotatoGuard - Specification
 
-**Version:** 1.6.2
+**Version:** 1.6.3
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -108,8 +108,8 @@ records the program, growth in MB and the action.
 ### FR-6 - Processor relief
 At sustained â‰¥80% CPU, background consumers are stepped to BelowNormal and put
 in Windows efficiency mode (EcoQoS). A consumer that is still saturating on a
-later pass is dropped to Idle priority, kept in efficiency mode, and given the
-lowest disk priority (`ProcessIoPriority`). All of it is restored when the load
+later pass is kept at BelowNormal (never the Idle class, FR-42), kept in
+efficiency mode, kept off the first core, and given the lowest disk priority (`ProcessIoPriority`). All of it is restored when the load
 passes or the program exits.
 **Acceptance:** foreground never lowered; background mode only after a repeat
 offence; every change recorded and reversible.
@@ -122,7 +122,7 @@ calm or when focus changes.
 
 ### FR-8 - Runaway throttling
 A background program holding â‰¥ half a core for 4 consecutive minutes is
-dropped to lowest priority + efficiency mode until it calms.
+dropped to BelowNormal + efficiency mode until it calms (never Idle, FR-42).
 **Acceptance:** restored when its use falls below 15 s/minute.
 
 ### FR-9 - Hung window rescue
@@ -333,6 +333,8 @@ it meant the check could never run.) If that release is newer than the running
 version, the tray menu shows *Update to X now* at once, and the user is told
 once, as soon as they are back at the PC (input within the last 30 s): the check
 runs while they are away, and a notice shown to an empty room is a notice lost.
+The notice is a pop-up that says *click to update*: one click on it starts
+the same download, check and install as the menu item.
 Requests carry a 10 s timeout and no progress display, which in PowerShell 5.1
 slows a download many times over.
 
@@ -470,6 +472,19 @@ stops after 2 s. The count and size are logged.
 **Acceptance:** `Test-TempDeletable` under test; no path outside
 `GetTempPath()` is ever deleted.
 
+### FR-42 - The pointer always answers
+A touchpad or mouse move passes every low-level mouse hook before the pointer
+moves; touch input does not. A starved background program holding such a hook
+made the pointer lag, jump or vanish while touch still worked (1.6.2). So:
+no program is ever put in the Idle priority class; the touchpad, pen and HID
+driver hosts (`WUDFHost`, Synaptics, ELAN, Alps, Dell helpers) are never
+trimmed, lowered or throttled; and while the user has used the PC within 5 s
+and the processor is at 95%+ or the guardian woke 1.5 s+ late, efficiency mode
+and core limits are lifted from every background program at once and none are
+set for the next 2 minutes (logged at most once a minute).
+**Acceptance:** `Test-PointerAtRisk` under test; no `PriorityClass = 'Idle'`
+in the guardian; `WUDFHost` on the never-touch list.
+
 ## 6. Safety requirements
 
 - **SR-1** Never terminate a user application, except the shell per FR-10 and a
@@ -552,6 +567,7 @@ stops after 2 s. The count and size are logged.
 | FR-11 | stall detector + `Invoke-RescueLevel`, `Get-RescuePlan` |
 | FR-40 | `PCG.UiProbe`, `Test-UiSlow`, `$script:uiBoost`, early-warning block |
 | FR-41 | `Clean-Temp`, `Test-TempDeletable`, temp block in main loop, `temp-clean.txt` |
+| FR-42 | `$never` pointer path, `Test-PointerSafe`, `Test-PointerAtRisk`, `Rescue-Pointer`, pointer block in main loop |
 | FR-12 | `param(-Rescue)`, `Invoke-Rescue`, `rescue.vbs` |
 | FR-13 | `Write-Journal` |
 | FR-14 | heartbeat block, `watchdog.ps1`, `watchdog.vbs` |
@@ -600,4 +616,4 @@ The setup package is flat: every file is unpacked side by side.
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **1.6.2**.
+a changelog entry. Current: **1.6.3**.

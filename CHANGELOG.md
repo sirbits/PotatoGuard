@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.6.3 - 2026-12-11
+
+- **The mouse and touchpad pointer no longer lags, jumps or disappears.** Under
+  heavy load PotatoGuard dropped busy background programs to the Idle priority
+  class, efficiency mode and off the first core. A program holding a low-level
+  mouse hook then answered late, and Windows waits on it for every pointer
+  move, while the touch screen (which skips those hooks) still worked. Now no
+  program is ever put at Idle priority, touchpad and HID driver hosts
+  (`WUDFHost`, Synaptics, ELAN, Alps, Dell) are never touched, and a new pointer
+  rescue lifts efficiency mode and core limits at once whenever you are using
+  the PC while it strains (FR-42).
+- **One click to update.** When a new version is out, the pop-up now says
+  *click to update*; clicking it downloads, verifies and installs the new
+  version by itself (FR-31).
+
 ## 1.6.2 - 2026-12-08
 
 Same behaviour as 1.6.1, under a version number of its own.
