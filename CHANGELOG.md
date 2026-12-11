@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.8.0 - 2026-12-11
+
+PotatoGuard now learns from what you feel on this PC.
+
+- **Its own triggers.** It notes the processor and memory levels where you feel
+  lag here, and starts protecting you from there (FR-44).
+- **Fixes scored by results.** Every fix is checked 10 s later; the one that
+  works best on this PC is used first (FR-45).
+- **Learned culprits.** Programs that are followed by lag whenever they are
+  held back hard are held back gently from then on (FR-46).
+- **Your programs.** The programs you use most are never released from memory
+  except in an emergency and never held back hard (FR-47).
+- **Acting before lag.** States that usually come before lag are remembered;
+  when one returns, room is made first (FR-48).
+- **Explains itself.** Tray: *What PotatoGuard learned* and *Forget what was
+  learned*; the weekly report says the same. Lessons fade 10% a day (FR-49).
+- **Automatic updates.** The setup has a tick box, *Install PotatoGuard updates
+  automatically* (on). New versions then install while you are away, after the
+  same checks, and it tells you when you are back. Switch it in the tray
+  (FR-31).
+
 ## 1.7.0 - 2026-12-11
 
 - **PotatoGuard now measures pointer lag itself.** A tiny mouse sensor on a

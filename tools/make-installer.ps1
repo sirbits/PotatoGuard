@@ -19,7 +19,7 @@
 #   It is still an unsigned binary: SmartScreen can ask for confirmation, and
 #   signing it with a real certificate is the only way to remove that.
 param(
-    [string]$Version = '1.7.0',
+    [string]$Version = '1.8.0',
     [string]$OutDir = (Join-Path (Split-Path $PSScriptRoot -Parent) 'dist'),
     # Sign the setup with a certificate from this account's stores. The matching
     # thumbprint must then be pinned in src\guardian.ps1 ($PINNED_THUMBPRINT),
@@ -310,6 +310,9 @@ class SetupForm : Form
         "PotatoGuard does not touch updates" };
 
     static Rectangle OptRect(int i) { return new Rectangle(Pad, Top0 + i * 20, W - Pad * 2, 20); }
+    // BL-1: on the welcome page, one tick box under the description.
+    static Rectangle AutoRect() { return new Rectangle(Pad, Top0 + 52, 260, 20); }
+    bool _auto = true;
     Process _proc;
     bool _cancelled;
     State _state = State.Ready;
@@ -326,7 +329,8 @@ class SetupForm : Form
         // A choice given on the command line preselects the control.
         int mode = 0;
         if (extra.IndexOf("-NoUpdatePause", StringComparison.OrdinalIgnoreCase) >= 0) mode = 2;
-        _dir = dir; _extra = extra.Replace(" -NoUpdatePause", "").Replace(" -WeekendUpdates", "");
+        if (extra.IndexOf("-ManualUpdates", StringComparison.OrdinalIgnoreCase) >= 0) _auto = false;
+        _dir = dir; _extra = extra.Replace(" -NoUpdatePause", "").Replace(" -WeekendUpdates", "").Replace(" -ManualUpdates", "").Replace(" -AutoUpdates", "");
 
         byte[] png = Program.Raw("potatoguard.png");
         try { _mark = Image.FromStream(new MemoryStream(png)); } catch { }
@@ -380,6 +384,7 @@ class SetupForm : Form
             if (_page == 1)
                 for (int i = 0; i < 3; i++)
                     if (OptRect(i).Contains(e.Location)) { _mode = i; Invalidate(); return; }
+            if (_page == 0 && _state == State.Ready && AutoRect().Contains(e.Location)) { _auto = !_auto; Invalidate(); return; }
             ReleaseCapture(); SendMessage(Handle, 0xA1, 0x2, 0);
         };
         MouseMove += delegate(object s, MouseEventArgs e)
@@ -387,6 +392,7 @@ class SetupForm : Form
             int hot = -1;
             if (_page == 1)
                 for (int i = 0; i < 3; i++) if (OptRect(i).Contains(e.Location)) hot = i;
+            if (_page == 0 && _state == State.Ready && AutoRect().Contains(e.Location)) hot = 9;
             if (hot != _hot) { _hot = hot; Cursor = hot >= 0 ? Cursors.Hand : Cursors.Default; Invalidate(); }
         };
     }
@@ -417,6 +423,15 @@ class SetupForm : Form
         {
             Ui.Draw(g, "Keeps this PC responsive: it prevents freezes and rescues a stuck window without closing it.",
                 _smallFont, Ui.Body, new Rectangle(Pad, Top0, W - Pad * 2, 40), TextFormatFlags.Left | TextFormatFlags.WordBreak);
+            // BL-1 tick box, drawn like the update options' square markers.
+            Rectangle a = AutoRect();
+            Rectangle box = new Rectangle(a.X, a.Y + 5, 10, 10);
+            using (GraphicsPath bp = Ui.Round(box, 1))
+            using (Pen ring = new Pen(_auto ? Ui.AccentHot : Ui.Faint, 1.2f)) g.DrawPath(ring, bp);
+            if (_auto)
+                using (SolidBrush fill = new SolidBrush(Ui.AccentHot)) g.FillRectangle(fill, new Rectangle(box.X + 3, box.Y + 3, 5, 5));
+            Ui.Draw(g, "Install PotatoGuard updates automatically", _smallFont, _auto ? Ui.Ink : (_hot == 9 ? Ui.Body : Ui.Muted),
+                new Rectangle(a.X + 20, a.Y, a.Width - 20, a.Height), TextFormatFlags.Left | TextFormatFlags.VerticalCenter);
             base.OnPaint(e);
             return;
         }
@@ -496,7 +511,7 @@ class SetupForm : Form
 
         Process p = new Process();
         _proc = p;
-        p.StartInfo = Program.InstallInfo(_dir, _extra + ModeArg[_mode]);
+        p.StartInfo = Program.InstallInfo(_dir, _extra + ModeArg[_mode] + (_auto ? " -AutoUpdates" : " -ManualUpdates"));
         p.EnableRaisingEvents = true;
         p.OutputDataReceived += delegate(object s, DataReceivedEventArgs a) { if (a.Data != null) Line(a.Data); };
         p.ErrorDataReceived += delegate(object s, DataReceivedEventArgs a) { if (a.Data != null) Line(a.Data); };

@@ -4,6 +4,7 @@
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -NoUpdatePause   leave Windows Update alone
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -WeekendUpdates  updates on Saturday and Sunday only
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -NoAdminPart     only the live guardian, no service changes
+#   powershell -ExecutionPolicy Bypass -File install.ps1 -ManualUpdates   PotatoGuard updates wait for a click
 #
 # The live guardian is installed for the signed-in user and never needs administrator rights.
 # The admin part asks for administrator approval once.
@@ -13,7 +14,7 @@
 #     touched, so a copy that dies half way leaves the old install working;
 #   * after the swap it waits for a real heartbeat from the new version, and puts
 #     the previous files back if one does not arrive.
-param([switch]$NoAdminPart, [switch]$NoUpdatePause, [switch]$WeekendUpdates)
+param([switch]$NoAdminPart, [switch]$NoUpdatePause, [switch]$WeekendUpdates, [switch]$AutoUpdates, [switch]$ManualUpdates)
 
 $ErrorActionPreference = 'Stop'
 $here  = $PSScriptRoot
@@ -61,6 +62,11 @@ function Restore-Previous($dir, $prev, $files) {
 }
 
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
+# BL-1: PotatoGuard's own updates. Automatic unless -ManualUpdates; a silent
+# update passes neither switch and keeps the choice already made.
+$manualMarker = Join-Path $dir 'manual-updates'
+if ($ManualUpdates) { Set-Content -Path $manualMarker -Value 'updates wait for a click' }
+elseif ($AutoUpdates) { Remove-Item -LiteralPath $manualMarker -Force -ErrorAction SilentlyContinue }
 
 # ---- stage first, so a failure here changes nothing -----------------------
 '>> [1/5] Copying the guardian files'

@@ -87,7 +87,7 @@ Check 'the payload is not signed with an unpinned certificate' `
 Write-Host '  guardian rules'
 . ([scriptblock]::Create((Get-FunctionsText $guardian @('Get-SkipMinutes', 'Get-PressureState', 'Get-SystemLoad',
     'Format-Report', 'Test-PackageTrust', 'Test-UpdateNewer', 'Get-Trend',
-    'Get-Footprint', 'Get-ForeseenNeed', 'Get-RhythmSlot', 'Get-RhythmValue', 'Test-RhythmBusy', 'Get-RescuePlan', 'Test-UiSlow', 'Test-TempDeletable', 'Test-PointerAtRisk', 'Get-PointerVerdict'))))
+    'Get-Footprint', 'Get-ForeseenNeed', 'Get-RhythmSlot', 'Get-RhythmValue', 'Test-RhythmBusy', 'Get-RescuePlan', 'Test-UiSlow', 'Test-TempDeletable', 'Test-PointerAtRisk', 'Get-PointerVerdict', 'Get-LearnedCpuTrigger', 'Get-LearnedFreeTrigger', 'Get-FixScore', 'Test-PreferLiftAll', 'Get-Blame', 'Get-Favourites', 'Get-StateKey', 'Test-StateRisky'))))
 
 Check 'backoff doubles and stops at two hours' `
     ((Get-SkipMinutes 1) -eq 10 -and (Get-SkipMinutes 2) -eq 20 -and (Get-SkipMinutes 3) -eq 40 -and
@@ -161,6 +161,34 @@ Check 'smooth moves are fine' ((Get-PointerVerdict 200 1 150) -eq 'ok')
 Check 'many late moves are lag' ((Get-PointerVerdict 40 6 180) -eq 'lag')
 Check 'a frozen pointer is lag' ((Get-PointerVerdict 100 2 800) -eq 'lag')
 Check 'a few late moves among many are not lag' ((Get-PointerVerdict 300 4 200) -eq 'ok')
+# FR-44..48: learning.
+$cn = @(0.0) * 21; $cl = @(0.0) * 21
+Check 'no proof keeps the 95% trigger' ((Get-LearnedCpuTrigger $cn $cl 95) -eq 95)
+$cn[17] = 30; $cl[17] = 10
+Check 'lag proven at 85% moves the trigger there' ((Get-LearnedCpuTrigger $cn $cl 95) -eq 85)
+$cn[12] = 40; $cl[12] = 20
+Check 'the trigger never goes under 75%' ((Get-LearnedCpuTrigger $cn $cl 95) -eq 75)
+$cn = @(0.0) * 21; $cl = @(0.0) * 21; $cn[17] = 10; $cl[17] = 9
+Check 'too few samples prove nothing' ((Get-LearnedCpuTrigger $cn $cl 95) -eq 95)
+$fn = @(0.0) * 41; $fl = @(0.0) * 41
+Check 'no proof keeps the memory default' ((Get-LearnedFreeTrigger $fn $fl 1600) -eq 1600)
+$fn[19] = 25; $fl[19] = 10
+Check 'lag proven at 1.9 GB free raises the tight level' ((Get-LearnedFreeTrigger $fn $fl 1600) -eq 2000)
+$fn[35] = 25; $fl[35] = 25
+Check 'the tight level never passes 1.5 times the default' ((Get-LearnedFreeTrigger $fn $fl 1600) -eq 2400)
+Check 'an untried fix scores one half' ((Get-FixScore 0 0) -eq 0.5)
+Check 'a fix that always worked scores high' ((Get-FixScore 8 0) -gt 0.85)
+Check 'lifting all is preferred once proven better' (Test-PreferLiftAll @{ ok = 1; bad = 5 } @{ ok = 6; bad = 0 })
+Check 'lifting all is not preferred on few tries' (-not (Test-PreferLiftAll @{ ok = 0; bad = 3 } @{ ok = 2; bad = 0 }))
+Check 'blame needs 10 samples' ((Get-Blame 5 5 0.1) -eq 0)
+Check 'a program followed by lag is blamed' ((Get-Blame 20 10 0.1) -ge 0.2)
+Check 'a program like any other is not blamed' ((Get-Blame 20 3 0.1) -lt 0.2)
+$fav = @{ Code = 9000.0; firefox = 5000.0; notepad = 300.0 }
+$fv = @(Get-Favourites $fav)
+Check 'the programs you use most are yours' ($fv.Count -eq 2 -and $fv[0] -eq 'Code')
+Check 'a state key is coarse' ((Get-StateKey 93 1720 'Code') -eq 'c4-f6-Code')
+Check 'a state that usually comes before lag is risky' (Test-StateRisky @{ n = 12; hit = 7 })
+Check 'a state with few samples is not risky' (-not (Test-StateRisky @{ n = 4; hit = 4 }))
 
 # FR-37: footprints and foreseen need.
 Check 'a new high is taken at once' ((Get-Footprint 500 800) -eq 800)

@@ -1,6 +1,6 @@
 # PotatoGuard - Specification
 
-**Version:** 1.7.0
+**Version:** 1.8.0
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -335,6 +335,18 @@ once, as soon as they are back at the PC (input within the last 30 s): the check
 runs while they are away, and a notice shown to an empty room is a notice lost.
 The notice is a pop-up that says *click to update*: one click on it starts
 the same download, check and install as the menu item.
+
+Automatic updates (BL-1) are the default. The setup's welcome page has a tick
+box, *Install PotatoGuard updates automatically* (on), passed to `install.ps1`
+as `-AutoUpdates` or `-ManualUpdates`; off leaves a `manual-updates` marker
+beside the log, and a silent update passes neither and keeps the choice. The
+tray item *Install updates automatically* switches it. While it is on, a newer
+release is installed with no click, once per session, only while the user has
+been away 5 minutes, memory is not critical or in an emergency and no program
+is hung, through the same download and checks. The pop-ups are left out; the
+new guardian says *PotatoGuard updated to X* when the user is back. A failed
+step runs nothing and falls back to the click-to-update notice; the release
+page is never opened on its own.
 Requests carry a 10 s timeout and no progress display, which in PowerShell 5.1
 slows a download many times over.
 
@@ -350,7 +362,8 @@ opens so the decision stays theirs.
 scan was slow; the notice is shown only while the user is present; an offline PC, a rate limit, a refusal or a tag that cannot be read is
 silent and retried later; each new version is announced once, and the notice
 survives a restart; a downloaded file is never executed unless size and SHA-256
-both match the release; no installation happens without the user's click; the
+both match the release; no installation happens without the user's click unless
+automatic updates are on; the
 update never requests elevation; the files under `%ProgramData%\PCGuardian`,
 `protected.txt` and the user's log and journal survive the update; the only
 addresses ever contacted are this repository's release feed and its release
@@ -500,6 +513,54 @@ named `no-pointer-watch` beside the log turns it off.
 **Acceptance:** `Get-PointerVerdict` under test; a live check with a slow hook
 counts the late moves and with no hook counts none.
 
+### FR-44 - Learned triggers
+While the user is present (input within 5 s), each tick adds one sample to a
+processor bucket (5% steps) and a free-memory bucket (100 MB steps), marked if
+lag was felt: the measured pointer (FR-43), the window in front (FR-40) or a
+stall. The pointer-rescue processor level becomes the lowest bucket from 60%
+with 20+ samples and a quarter or more felt as lag, kept within 75..95%. The
+"tight" memory level becomes the highest bucket with the same proof, kept
+within the default and 1.5 times it.
+**Acceptance:** `Get-LearnedCpuTrigger`, `Get-LearnedFreeTrigger` under test.
+
+### FR-45 - Fixes scored by results
+Every fix taken while lag is fresh (pointer rescue, lifting every limit,
+releasing memory, stepping background down) is judged 10 s later: it worked if
+no lag was felt after its first 2 s. Score = (worked + 1) / (tries + 2). Once
+lifting every limit has 5+ tries and scores 0.15 above the pointer rescue, it
+is used first.
+**Acceptance:** `Get-FixScore`, `Test-PreferLiftAll` under test.
+
+### FR-46 - Learned culprits
+For each program held back while the user is present, the guardian counts the
+ticks and those with lag. A program whose lag rate is 0.2 or more above the
+average, over 10+ samples, is held back gently from then on: priority and disk
+priority only, never efficiency mode or off a core.
+**Acceptance:** `Get-Blame` under test.
+
+### FR-47 - The user's programs
+Time in front is counted per program. The five with 30+ minutes (fading) are
+treated as the user's: held back gently (FR-46) and never released from memory
+except by a deep (emergency) pass.
+**Acceptance:** `Get-Favourites` under test.
+
+### FR-48 - Acting before lag
+Every 10 s while present the state (processor in 20% steps, free memory in
+250 MB steps, program in front) is noted, and marked if lag follows within a
+minute. A state with 10+ samples, half or more followed by lag, starts the
+memory relief (when free memory is under 1.5 times the tight level) and steps
+background programs down (at 50%+ processor) for 30 s, logged at most every
+5 minutes.
+**Acceptance:** `Get-StateKey`, `Test-StateRisky` under test.
+
+### FR-49 - What was learned, in plain words
+The tray item *What PotatoGuard learned* writes `learned.txt` and opens it; the
+weekly report (FR-34) carries the same lines. *Forget what was learned* starts
+from nothing. All counts live in `brain.json` beside the log, are saved every
+5 minutes and fade 10% a day; uninstall removes them with the folder.
+**Acceptance:** `Get-BrainSummary` names the triggers and the default they
+replaced.
+
 ## 6. Safety requirements
 
 - **SR-1** Never terminate a user application, except the shell per FR-10 and a
@@ -583,6 +644,7 @@ counts the late moves and with no hook counts none.
 | FR-40 | `PCG.UiProbe`, `Test-UiSlow`, `$script:uiBoost`, early-warning block |
 | FR-41 | `Clean-Temp`, `Test-TempDeletable`, temp block in main loop, `temp-clean.txt` |
 | FR-43 | `PointerWatch` (hook thread), `Get-PointerVerdict`, pointer block and sleep break in main loop, `no-pointer-watch` |
+| FR-44..49 | learning block (`Load-Brain`, `Update-Brain`, `Apply-Brain`, `Fade-Brain`, `Save-Brain`, `Get-BrainSummary`, `Test-Gentle`), `brain.json`, `learned.txt` |
 | FR-42 | `$never` pointer path, `Test-PointerSafe`, `Test-PointerAtRisk`, `Rescue-Pointer`, pointer block in main loop |
 | FR-12 | `param(-Rescue)`, `Invoke-Rescue`, `rescue.vbs` |
 | FR-13 | `Write-Journal` |
@@ -632,18 +694,9 @@ The setup package is flat: every file is unpacked side by side.
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **1.7.0**.
+a changelog entry. Current: **1.8.0**.
 
 ## 11. Backlog
 
-- **BL-1 - Automatic updates, chosen at install.** The setup offers a choice,
-  *Install updates automatically* (on by default). When it is on, a newer
-  release found per FR-31 is downloaded, checked against its size and SHA-256
-  (and the pinned certificate, FR-33), and installed silently with no click,
-  only while the user is away (idle 5 min+), memory is not critical and no
-  program is hung. The user is told afterwards ("Updated to X"). A failed check
-  runs nothing and falls back to the click-to-update notice. Off keeps today's
-  click-to-update behaviour. The choice is stored as a marker file beside the
-  log, can be changed from the tray menu, and is removed by uninstall. This
-  relaxes FR-31's "no installation without the user's click" for users who opt
-  in; that line changes with it.
+Done in 1.8.0: BL-1 (FR-31 automatic updates), BL-2 (FR-44), BL-3 (FR-45),
+BL-4 (FR-46), BL-5 (FR-47), BL-6 (FR-48), BL-7 (FR-49). Nothing is open.

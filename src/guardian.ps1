@@ -1,4 +1,4 @@
-# PotatoGuard 1.7.0 - self-healing, maximum-aggression mode.
+# PotatoGuard 1.8.0 - self-healing, maximum-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -98,7 +98,7 @@
 
 param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then exit
 
-$VERSION = '1.7.0'
+$VERSION = '1.8.0'
 # When releases are signed, put the signing certificate's thumbprint here and a
 # setup that is not signed by it is refused (FR-33). See tools\make-installer.ps1
 # -CertThumbprint. Empty: releases are not signed, and the published size and
@@ -110,6 +110,8 @@ $log = Join-Path $dir 'guardian.log'
 $journal = Join-Path $dir 'recovery.log'
 $hbFile = Join-Path $dir 'heartbeat.txt'
 $updateSeenFile = Join-Path $dir 'update-seen.txt'
+$manualFile = Join-Path $dir 'manual-updates'        # BL-1: present = updates wait for a click
+$updatedFromFile = Join-Path $dir 'updated-from.txt' # BL-1: the version an automatic update replaced
 $reportFile = Join-Path $dir 'report.txt'
 $adminPending = Join-Path $dir 'admin-pending.txt'
 # Written when the guardian switches the Bluetooth radio off, so uninstall can
@@ -530,6 +532,25 @@ function Initialize-Tray {
         $script:miUpdate.Visible = $false
         $script:miUpdate.Add_Click({ $script:updateRequested = $true })
         [void]$menu.Items.Add($script:miUpdate)
+        # BL-1: new versions install by themselves while you are away (default).
+        $script:miAuto = New-Object System.Windows.Forms.ToolStripMenuItem('Install updates automatically')
+        $script:miAuto.Checked = -not (Test-Path $manualFile)
+        $script:miAuto.Add_Click({
+            if (Test-Path $manualFile) { Remove-Item -LiteralPath $manualFile -Force -ErrorAction SilentlyContinue; $script:miAuto.Checked = $true }
+            else { Set-Content -Path $manualFile -Value 'updates wait for a click'; $script:miAuto.Checked = $false }
+        })
+        [void]$menu.Items.Add($script:miAuto)
+        # FR-49: what the guardian has learned about this PC, and a way to forget it.
+        $miLearned = $menu.Items.Add('What PotatoGuard learned')
+        $miLearned.Add_Click({
+            try { Set-Content -Path $learnedFile -Value (@("PotatoGuard $VERSION - what it learned about this PC") + (Get-BrainSummary)) -Encoding utf8 } catch {}
+            Start-Process notepad.exe -ArgumentList $learnedFile
+        })
+        $miForget = $menu.Items.Add('Forget what was learned')
+        $miForget.Add_Click({
+            $script:brain = New-Brain; Apply-Brain; Save-Brain
+            Write-Log 'learning reset by the user: starting from nothing'
+        })
         # The one action this unelevated guardian cannot take (FR-32): Windows
         # itself holds memory nothing here can release. Shown when it matters.
         $script:miRelief = New-Object System.Windows.Forms.ToolStripMenuItem('Free memory held by Windows (admin)')
@@ -953,6 +974,7 @@ function Trim-Background($procs, $floorMB, $deep = $false, $cooldown = $TRIM_COO
         if ($p.Id -eq $front) { continue }
         if ($spare.Contains($p.Name)) { continue }
         if ($frontName -and $p.Name -eq $frontName) { continue }
+        if (-not $deep -and $script:favSet -and $script:favSet.Contains($p.Name)) { continue }   # FR-47
         if ($p.WorkingSet64 -lt $floor) { continue }
         [void]$cand.Add($p)
     }
@@ -1042,9 +1064,9 @@ $script:pointerLogAt = [datetime]::MinValue
 function Test-PointerSafe { return (Get-Date) -lt $script:pointerSafeUntil }
 
 # Pure decision, under test: idle seconds, tick lateness in ms, processor %.
-function Test-PointerAtRisk($idleSec, $lateMs, $cpuPct) {
+function Test-PointerAtRisk($idleSec, $lateMs, $cpuPct, $cpuAt = 95) {
     if ($idleSec -gt 5) { return $false }          # nobody is moving the pointer
-    return ($lateMs -ge 1500) -or ($cpuPct -ge 95)
+    return ($lateMs -ge 1500) -or ($cpuPct -ge $cpuAt)   # $cpuAt: learned, FR-44
 }
 
 # FR-43, pure, under test: 'none' (too few moves to judge), 'ok' or 'lag'.
@@ -1076,6 +1098,231 @@ function Rescue-Pointer($procs, $why) {
         Write-Log "pointer rescue ($why): lifted efficiency mode and core limits on $n background programs so the mouse and touchpad answer"
     }
 }
+
+# ---- learning (BL-2..BL-7, FR-44..FR-49) -----------------------------------
+# PotatoGuard learns from what you feel, not from guesses. Every tick while you
+# are at the PC it notes the processor, free memory, who it is holding back and
+# whether you felt lag (the measured pointer, the window in front, a stall).
+# From that, in one small file (brain.json beside the log):
+#   * FR-44 the processor and memory levels where lag starts on this PC become
+#     its triggers, clamped to safe ranges;
+#   * FR-45 every fix is scored by whether lag stopped within 10 s, and the
+#     stronger fix is used first once it has proved itself;
+#   * FR-46 programs that are followed by lag whenever they are held back are
+#     held back gently from then on (never efficiency mode or off a core);
+#   * FR-47 the programs you use most are treated as yours: never trimmed
+#     except in an emergency, never held back hard;
+#   * FR-48 the states that came before lag are remembered; when one returns,
+#     room is made before the lag;
+#   * FR-49 what it learned is written in plain words to learned.txt and the
+#     weekly report.
+# Every count fades 10% a day, so a lesson that stops being true is forgotten.
+# Delete brain.json (or use the tray item) to start from nothing.
+$brainFile = Join-Path $dir 'brain.json'
+$learnedFile = Join-Path $dir 'learned.txt'
+$TIGHT_FREE_BASE = $TIGHT_FREE
+$script:cpuTrigger = 95
+$script:gentle = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+$script:favSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+$script:lagAt = [datetime]::MinValue
+$script:pendingFix = New-Object System.Collections.ArrayList
+$script:sigQueue = New-Object System.Collections.ArrayList
+$script:sigAt = [datetime]::MinValue
+$script:predictUntil = [datetime]::MinValue
+$script:predictLogAt = [datetime]::MinValue
+$script:brainStats = @{ trims = 0; calms = 0 }
+
+function New-Brain {
+    return @{ cpuN = @(0.0) * 21; cpuL = @(0.0) * 21; freeN = @(0.0) * 41; freeL = @(0.0) * 41
+              fix = @{}; blame = @{}; fav = @{}; sig = @{}; day = (Get-Date).Date.ToString('yyyy-MM-dd') }
+}
+
+function ConvertTo-Table($o) {
+    $h = @{}
+    if ($o) { foreach ($p in $o.PSObject.Properties) { $h[$p.Name] = $p.Value } }
+    return $h
+}
+
+function Load-Brain {
+    $b = New-Brain
+    try {
+        if (Test-Path $brainFile) {
+            $j = Get-Content $brainFile -Raw | ConvertFrom-Json
+            foreach ($k in 'cpuN', 'cpuL', 'freeN', 'freeL') {
+                $a = @($j.$k | ForEach-Object { [double]$_ })
+                if ($a.Count -eq $b[$k].Count) { $b[$k] = $a }
+            }
+            foreach ($k in 'fix', 'blame', 'sig') {
+                $t = ConvertTo-Table $j.$k
+                foreach ($n in @($t.Keys)) { $t[$n] = ConvertTo-Table $t[$n] }
+                $b[$k] = $t
+            }
+            $b.fav = ConvertTo-Table $j.fav
+            if ($j.day) { $b.day = "$($j.day)" }
+        }
+    } catch {}
+    $script:brain = $b
+}
+
+function Save-Brain {
+    try { $script:brain | ConvertTo-Json -Depth 4 -Compress | Set-Content -Path $brainFile -Encoding utf8 } catch {}
+}
+
+# ---- pure rules, under test ----
+# FR-44: the lowest processor level (5% steps, from 60%) where a quarter or
+# more of 20+ samples felt lag; the default when nothing is proven. 75..95.
+function Get-LearnedCpuTrigger($n, $l, $default = 95) {
+    for ($i = 12; $i -le 19; $i++) {
+        if ($n[$i] -ge 20 -and ($l[$i] / $n[$i]) -ge 0.25) { return [math]::Max(75, [math]::Min($default, $i * 5)) }
+    }
+    return $default
+}
+# FR-44: the highest free-memory level (100 MB steps) where a quarter or more of
+# 20+ samples felt lag becomes the "tight" level. Never below the default and
+# never above 1.5 times it.
+function Get-LearnedFreeTrigger($n, $l, $default) {
+    for ($i = $n.Count - 1; $i -ge 0; $i--) {
+        if ($n[$i] -ge 20 -and ($l[$i] / $n[$i]) -ge 0.25) {
+            return [int][math]::Max($default, [math]::Min($default * 1.5, ($i + 1) * 100))
+        }
+    }
+    return $default
+}
+# FR-45: chance a fix works, with one success and one failure assumed.
+function Get-FixScore($ok, $bad) { return ([double]$ok + 1) / ([double]$ok + [double]$bad + 2) }
+# FR-45: lift every limit at once when that has clearly worked better.
+function Test-PreferLiftAll($pointer, $all) {
+    if (-not $all -or ([double]$all.ok + [double]$all.bad) -lt 5) { return $false }
+    $p = if ($pointer) { Get-FixScore $pointer.ok $pointer.bad } else { 0.5 }
+    return (Get-FixScore $all.ok $all.bad) -ge ($p + 0.15)
+}
+# FR-46: how much more often lag follows while this program is held back than
+# on average. 0 until 10 samples.
+function Get-Blame($busy, $lag, $baseRate) {
+    if ([double]$busy -lt 10) { return 0 }
+    return ([double]$lag / [double]$busy) - $baseRate
+}
+# FR-47: the programs you keep in front: 30+ minutes (fading), top five.
+function Get-Favourites($fav) {
+    return @($fav.GetEnumerator() | Where-Object { [double]$_.Value -ge 1800 } |
+        Sort-Object { [double]$_.Value } -Descending | Select-Object -First 5 | ForEach-Object { $_.Key })
+}
+# FR-48: a state, coarse enough to recur: processor in 20% steps, free memory in
+# 250 MB steps, and the program in front.
+function Get-StateKey($cpu, $free, $front) {
+    return "c$([math]::Min(4, [int][math]::Floor($cpu / 20)))-f$([math]::Min(8, [int][math]::Floor($free / 250)))-$front"
+}
+function Test-StateRisky($s) { return $s -and [double]$s.n -ge 10 -and ([double]$s.hit / [double]$s.n) -ge 0.5 }
+
+# ---- learning step, once a tick ----
+function Add-Count($t, $name, $field, $by = 1) {
+    if (-not $t.ContainsKey($name)) { $t[$name] = @{} }
+    $t[$name][$field] = [double]$t[$name][$field] + $by
+}
+
+function Register-Fix($name) {
+    [void]$script:pendingFix.Add(@{ name = $name; at = (Get-Date) })
+}
+
+function Update-Brain($procs, $present, $lagNow, $cpu, $free, $frontName, $tickSec) {
+    $b = $script:brain; $now = Get-Date
+    if ($lagNow) { $script:lagAt = $now }
+    # fixes taken by the rest of the loop while lag was fresh
+    if (($now - $script:lagAt).TotalSeconds -le 5) {
+        if ($stats.trims -gt $script:brainStats.trims) { Register-Fix 'release memory' }
+        if ($stats.calms -gt $script:brainStats.calms) { Register-Fix 'step down background' }
+    }
+    $script:brainStats.trims = $stats.trims; $script:brainStats.calms = $stats.calms
+    # FR-45: a fix worked if no lag was felt 2..10 s after it
+    for ($i = $script:pendingFix.Count - 1; $i -ge 0; $i--) {
+        $f = $script:pendingFix[$i]
+        if (($now - $f.at).TotalSeconds -lt 10) { continue }
+        $field = if ($script:lagAt -gt $f.at.AddSeconds(2)) { 'bad' } else { 'ok' }
+        Add-Count $b.fix $f.name $field
+        $script:pendingFix.RemoveAt($i)
+    }
+    if (-not $present) { return }
+    # FR-44
+    $ci = [math]::Min(20, [math]::Max(0, [int][math]::Floor($cpu / 5)))
+    $fi = [math]::Min(40, [math]::Max(0, [int][math]::Floor($free / 100)))
+    $b.cpuN[$ci] += 1; $b.freeN[$fi] += 1
+    if ($lagNow) { $b.cpuL[$ci] += 1; $b.freeL[$fi] += 1 }
+    # FR-46: who was being held back while you used the PC
+    $held = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($m in $lowered, $throttled, $ecoSet, $affSet) {
+        foreach ($id in $m.Keys) { if ($procs.ContainsKey($id) -and $procs[$id].Name) { [void]$held.Add($procs[$id].Name) } }
+    }
+    foreach ($n in $held) { Add-Count $b.blame $n 'busy'; if ($lagNow) { Add-Count $b.blame $n 'lag' } }
+    # FR-47
+    if ($frontName) { $b.fav[$frontName] = [double]$b.fav[$frontName] + $tickSec }
+    # FR-48: one state every 10 s; marked if lag follows within a minute
+    if ($lagNow) { foreach ($e in $script:sigQueue) { if (($now - $e.at).TotalSeconds -le 60) { $e.hit = $true } } }
+    while ($script:sigQueue.Count -gt 0 -and ($now - $script:sigQueue[0].at).TotalSeconds -gt 60) {
+        $e = $script:sigQueue[0]; $script:sigQueue.RemoveAt(0)
+        Add-Count $b.sig $e.key 'n'; if ($e.hit) { Add-Count $b.sig $e.key 'hit' }
+    }
+    $key = Get-StateKey $cpu $free $frontName
+    if (($now - $script:sigAt).TotalSeconds -ge 10) {
+        $script:sigAt = $now
+        [void]$script:sigQueue.Add(@{ at = $now; key = $key; hit = $lagNow })
+    }
+    if (-not $lagNow -and (Test-StateRisky $b.sig[$key])) {
+        if ($now -ge $script:predictUntil -and ($now - $script:predictLogAt).TotalMinutes -ge 5) {
+            $script:predictLogAt = $now
+            Write-Log "learned: lag usually follows this state ($key); making room before it comes"
+        }
+        $script:predictUntil = $now.AddSeconds(30)
+    }
+}
+
+# Every few minutes: turn the counts into the triggers and sets the loop uses.
+function Apply-Brain {
+    $b = $script:brain
+    $script:cpuTrigger = Get-LearnedCpuTrigger $b.cpuN $b.cpuL 95
+    $script:TIGHT_FREE = Get-LearnedFreeTrigger $b.freeN $b.freeL $TIGHT_FREE_BASE
+    $sumN = 0.0; $sumL = 0.0
+    for ($i = 0; $i -lt $b.cpuN.Count; $i++) { $sumN += $b.cpuN[$i]; $sumL += $b.cpuL[$i] }
+    $base = if ($sumN -gt 0) { $sumL / $sumN } else { 0 }
+    $script:gentle.Clear(); $script:favSet.Clear()
+    foreach ($n in @($b.blame.Keys)) { if ((Get-Blame $b.blame[$n].busy $b.blame[$n].lag $base) -ge 0.2) { [void]$script:gentle.Add($n) } }
+    foreach ($n in (Get-Favourites $b.fav)) { [void]$script:favSet.Add($n); [void]$script:gentle.Add($n) }
+}
+
+# Once a day every count fades 10%.
+function Fade-Brain {
+    $b = $script:brain
+    foreach ($k in 'cpuN', 'cpuL', 'freeN', 'freeL') { $b[$k] = @($b[$k] | ForEach-Object { $_ * 0.9 }) }
+    foreach ($t in $b.fix, $b.blame, $b.sig) {
+        foreach ($n in @($t.Keys)) {
+            foreach ($f in @($t[$n].Keys)) { $t[$n][$f] = [double]$t[$n][$f] * 0.9 }
+            $sum = 0.0; foreach ($v in $t[$n].Values) { $sum += [double]$v }
+            if ($sum -lt 1) { $t.Remove($n) }
+        }
+    }
+    foreach ($n in @($b.fav.Keys)) { $b.fav[$n] = [double]$b.fav[$n] * 0.9; if ($b.fav[$n] -lt 60) { $b.fav.Remove($n) } }
+    $b.day = (Get-Date).Date.ToString('yyyy-MM-dd')
+}
+
+# A program held back gently: never efficiency mode, never off a core.
+function Test-Gentle($name) { return (Test-PointerSafe) -or ($name -and $script:gentle.Contains($name)) }
+
+# FR-49: what was learned, in plain words.
+function Get-BrainSummary {
+    $b = $script:brain; $lines = @()
+    $lines += if ($script:cpuTrigger -lt 95) { "Lag starts near $($script:cpuTrigger)% processor here, so the pointer is protected from there (default 95%)." } else { 'Processor: no lag level proven yet; the pointer is protected from 95%.' }
+    $lines += if ($script:TIGHT_FREE -gt $TIGHT_FREE_BASE) { "Lag starts below about $($script:TIGHT_FREE) MB free here, so memory is freed from there (default $TIGHT_FREE_BASE MB)." } else { "Memory: freed from $TIGHT_FREE_BASE MB free (default; no earlier lag level proven)." }
+    $fx = @($b.fix.GetEnumerator() | ForEach-Object { $t = [double]$_.Value.ok + [double]$_.Value.bad; if ($t -ge 3) { "$($_.Key) worked $([int](100 * [double]$_.Value.ok / $t))% of $([int]$t) times" } })
+    if ($fx.Count) { $lines += 'Fixes: ' + ($fx -join '; ') + '.' }
+    if ($script:gentle.Count) { $lines += 'Held back gently (lag followed when held hard, or used most): ' + (@($script:gentle) -join ', ') + '.' }
+    if ($script:favSet.Count) { $lines += 'Treated as yours, never trimmed except in an emergency: ' + (@($script:favSet) -join ', ') + '.' }
+    $risky = @($b.sig.GetEnumerator() | Where-Object { Test-StateRisky $_.Value } | ForEach-Object { $_.Key })
+    if ($risky.Count) { $lines += "States that come before lag, acted on early: $($risky.Count)." }
+    $lines += 'Everything fades 10% a day. To start from nothing, use Forget what was learned in the tray menu.'
+    return $lines
+}
+
+Load-Brain
+Apply-Brain
 
 function Calm-Background($procs, $only = $null) {
     # $only: a set of program names; when given, nothing else is touched (the
@@ -1119,7 +1366,7 @@ function Calm-Background($procs, $only = $null) {
                 # holds a low-level mouse hook makes Windows wait on it for every
                 # pointer move. BelowNormal still yields to the program in front.
                 if ([PCG]::IoPriority($p.Handle, 0)) { $escalated = $true }
-                if (-not (Test-PointerSafe)) {
+                if (-not (Test-Gentle $p.Name)) {                  # FR-46/47: gentle programs too
                     if ([PCG]::Eco($p.Handle, $true)) { $ecoSet[$p.Id] = $true }
                     if (Limit-Cores $p) { $escalated = $true }
                 }
@@ -1137,7 +1384,7 @@ function Calm-Background($procs, $only = $null) {
                 $p.PriorityClass = 'BelowNormal'
                 $done = $true
             }
-            if (-not (Test-PointerSafe) -and [PCG]::Eco($p.Handle, $true)) { $ecoSet[$p.Id] = $true; $done = $true }
+            if (-not (Test-Gentle $p.Name) -and [PCG]::Eco($p.Handle, $true)) { $ecoSet[$p.Id] = $true; $done = $true }
             if ($done) { $names += $p.Name }
         } catch {}
     }
@@ -1745,7 +1992,7 @@ function Check-Runaways($procs) {
                 try {
                     $throttled[$p.Id] = "$($p.PriorityClass)"
                     $p.PriorityClass = 'BelowNormal'                     # FR-42: never Idle
-                    if (-not (Test-PointerSafe)) { [void][PCG]::Eco($p.Handle, $true) }
+                    if (-not (Test-Gentle $p.Name)) { [void][PCG]::Eco($p.Handle, $true) }
                     Write-Log "$($p.Name) kept a processor core busy for 4 minutes in the background: throttled to below-normal priority"
                 } catch {}
             }
@@ -1888,7 +2135,7 @@ function Get-UpdatePackage($rel) {
     return $file
 }
 
-function Invoke-Update {
+function Invoke-Update($quiet = $false) {
     # FR-31: fetch the release again, download it, and only then run the setup
     # silently. -NoAdminPart keeps the service changes this PC already has
     # instead of asking for administrator approval on every update. When any
@@ -1897,23 +2144,28 @@ function Invoke-Update {
     $rel = Get-NewestRelease
     if (-not $rel -or (($rel.Tag -replace '^[vV]', '').Trim()) -ne $script:updateTag) {
         Write-Log "update $($script:updateTag): the release could not be read back; opening the release page"
+        if ($quiet) { $script:updateNoticeDue = $true; return $false }      # BL-1: fall back to the click notice
         if ($script:updateUrl) { Start-Process $script:updateUrl }
         return $false
     }
-    Show-Notice "Updating PotatoGuard to $($script:updateTag)" 'Downloading the new version. It installs itself in a moment.'
+    if (-not $quiet) { Show-Notice "Updating PotatoGuard to $($script:updateTag)" 'Downloading the new version. It installs itself in a moment.' }
     $file = Get-UpdatePackage $rel
     if (-not $file) {
+        if ($quiet) { Write-Log "update $($script:updateTag): automatic install skipped, the file did not check out"; $script:updateNoticeDue = $true; return $false }
         Show-Notice 'Update not installed' "PotatoGuard $($script:updateTag) could not be downloaded and checked exactly, so nothing was installed. The release page will open instead."
         if ($script:updateUrl) { Start-Process $script:updateUrl }
         return $false
     }
     Write-Log "update $($script:updateTag): downloaded and verified; installing silently"
     Write-Journal 'update' "installing $($script:updateTag)"
-    Show-Notice "Installing PotatoGuard $($script:updateTag)" 'The guardian restarts by itself on the new version.'
+    if ($quiet) { try { Set-Content -Path $updatedFromFile -Value $VERSION } catch {} }
+    else { Show-Notice "Installing PotatoGuard $($script:updateTag)" 'The guardian restarts by itself on the new version.' }
     try {
         Start-Process -FilePath $file -ArgumentList '/S', '-NoAdminPart' -ErrorAction Stop
     } catch {
         Write-Log "update $($script:updateTag): could not start the installer: $($_.Exception.Message)"
+        Remove-Item -LiteralPath $updatedFromFile -Force -ErrorAction SilentlyContinue
+        if ($quiet) { $script:updateNoticeDue = $true; return $false }
         if ($script:updateUrl) { Start-Process $script:updateUrl }
         return $false
     }
@@ -2118,6 +2370,7 @@ function Roll-Week($now) {
     # and in report.txt, so the guardian can be examined instead of believed.
     if (($now - $stats.since).TotalDays -lt 7) { return }
     $text = Format-Report $stats $script:tickMs
+    try { $text += "`n" + ((Get-BrainSummary | ForEach-Object { "Learned: $_" }) -join "`n") } catch {}   # FR-49
     try { Add-Content -Path $reportFile -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + '  ' + $text) } catch {}
     foreach ($line in @($text -split "`n" | Where-Object { $_ })) { Write-Log ('weekly report: ' + $line) }
     $stats.trims = 0; $stats.freedMB = 0; $stats.calms = 0; $stats.skips = 0
@@ -2159,6 +2412,12 @@ $script:lastSys = [datetime]::MinValue     # last measurement of what Windows ho
 $script:sysMB = 0
 $script:sysTop = ''
 $script:updateSeen = ''      # version already announced (kept across restarts)
+$script:autoTried = $false; $script:autoUpdating = $false; $script:updatedNoticeDue = $false; $script:updatedFrom = ''
+if (Test-Path $updatedFromFile) {
+    try { $script:updatedFrom = "$(Get-Content $updatedFromFile -First 1)".Trim() } catch {}
+    if ($script:updatedFrom -and $script:updatedFrom -ne $VERSION) { $script:updatedNoticeDue = $true }
+    else { Remove-Item -LiteralPath $updatedFromFile -Force -ErrorAction SilentlyContinue }
+}
 $script:updateNoticeDue = $false   # found while you were away; told when you are back
 if (Test-Path $updateSeenFile) {
     try { $script:updateSeen = ((Get-Content $updateSeenFile -First 1) -replace '^[vV]', '').Trim() } catch {}
@@ -2215,7 +2474,8 @@ while ($true) {
         # the new version takes over without a reboot.
         if ($script:updateRequested) {
             $script:updateRequested = $false
-            if (Invoke-Update) {
+            $q = $script:autoUpdating; $script:autoUpdating = $false
+            if (Invoke-Update $q) {
                 # Leave no ghost icon in the tray for the installer's few seconds.
                 try { $script:tray.Visible = $false; $script:tray.Dispose() } catch {}
                 exit 0
@@ -2444,6 +2704,9 @@ while ($true) {
         $heading = ($secondsLeft -lt $lookS) -and ($avail -lt ($TIGHT_FREE * $roomX))
         $foreseen = $now -lt $script:foreseeUntil
         if ($foreseen) { $heading = $true }
+        # FR-48: a state that usually comes before lag: make room now.
+        $predicted = $now -lt $script:predictUntil
+        if ($predicted -and $avail -lt ($TIGHT_FREE * 1.5)) { $heading = $true }
         # ---- hover text: what the guardian sees and is doing, at a glance
         if ($script:tray) {
             $state = 'all calm'
@@ -2492,11 +2755,12 @@ while ($true) {
         $ptrLate = 0
         if ($script:lastTick) { $ptrLate = ($tickStart - $script:lastTick).TotalMilliseconds - ($sleep * 1000) }
         if ($ptrLate -gt 120000) { $ptrLate = 0 }
-        if (Test-PointerAtRisk ([PCG]::IdleSeconds()) $ptrLate $cpu) {
+        if (Test-PointerAtRisk ([PCG]::IdleSeconds()) $ptrLate $cpu $script:cpuTrigger) {
             Rescue-Pointer $procs ("{0}% processor, tick {1} ms late" -f $cpu, [int][math]::Max(0, $ptrLate))
         }
         # FR-43: the pointer's own measured wait. First lag: lift efficiency
         # mode and core limits. Still lagging next tick: lift every limit.
+        $pv = 'none'
         if ($script:ptrWatch) {
             $pw = [PointerWatch]::Take()
             $pv = Get-PointerVerdict $pw[0] $pw[1] $pw[2]
@@ -2504,6 +2768,10 @@ while ($true) {
                 $script:ptrLagRun++
                 $why = "pointer measured lagging: $($pw[1]) of $($pw[0]) moves 100 ms+ late, worst $($pw[2]) ms"
                 Rescue-Pointer $procs $why
+                # FR-45: go straight to the stronger fix once it has proved itself.
+                if ($script:ptrLagRun -eq 1 -and (Test-PreferLiftAll $script:brain.fix['pointer rescue'] $script:brain.fix['lift every limit'])) { $script:ptrLagRun = 2 }
+                if ($script:ptrLagRun -eq 1) { Register-Fix 'pointer rescue' }
+                if ($script:ptrLagRun -eq 2) { Register-Fix 'lift every limit' }
                 if ($script:ptrLagRun -ge 2) {
                     $n = Restore-Priorities $procs
                     foreach ($id in @($throttled.Keys)) {
@@ -2514,6 +2782,12 @@ while ($true) {
                 }
             } elseif ($pv -eq 'ok') { $script:ptrLagRun = 0 }
         }
+        # BL-2..BL-6: learn from what was felt this tick.
+        $tickSec = 0
+        if ($script:lastTick) { $tickSec = [math]::Min(30, [math]::Max(0, ($tickStart - $script:lastTick).TotalSeconds)) }
+        $lagFelt = ($pv -eq 'lag') -or (Test-UiSlow $fLag) -or $stallNow
+        $fnNow = (Front-Name $procs)[1]
+        try { Update-Brain $procs ([PCG]::IdleSeconds() -le 5) $lagFelt $cpu $avail $fnNow $tickSec } catch {}
         $script:lastTick = Get-Date
 
         # ---- rhythm (FR-38): which hours of the week usually bring pressure.
@@ -2613,6 +2887,8 @@ while ($true) {
         $saturated = ($busyRuns -ge 2) -or ($cpu -ge 92 -and $busyRuns -ge 1)
         # Learned repeat offenders are stepped down from 70%, before saturation.
         $forHog = ($hogs.Count -gt 0) -and ($cpu -ge 60)
+        $forLag = $predicted -and ($cpu -ge 50)          # FR-48
+        if ($forLag -and -not ($saturated -or $forHang)) { $saturated = $true }
         if (-not $squeezed -and ($saturated -or $forHang -or $forHog) -and ($now - $script:calmAt).TotalSeconds -ge 10) {
             $script:calmAt = $now
             $only = if ($saturated -or $forHang) { $null } else { $hogs }
@@ -2707,11 +2983,25 @@ while ($true) {
                     $script:miUpdate.Visible = $true
                 }
                 Write-Log "update $($script:updateTag) is available (running ${VERSION}): $($rel.Url)"
-                if ($script:updateTag -ne $script:updateSeen) {
+                if ($script:updateTag -ne $script:updateSeen -and (Test-Path $manualFile)) {
                     $script:updateNoticeDue = $true
                     Write-Journal 'update' "available $($script:updateTag); running $VERSION"
                 }
             }
+        }
+        # BL-1: automatic updates install while you are away and the PC is calm.
+        # One try per session; a failure falls back to the click notice.
+        if ($script:updateTag -and -not $script:autoTried -and -not (Test-Path $manualFile) -and $idle -ge 300 -and
+            -not $squeezed -and -not ($critical -or $emergency) -and $hungSince.Count -eq 0) {
+            $script:autoTried = $true
+            $script:autoUpdating = $true
+            $script:updateRequested = $true
+            Write-Log "update $($script:updateTag): installing automatically while the PC is idle"
+        }
+        if ($script:updatedNoticeDue -and $idle -lt 30) {
+            $script:updatedNoticeDue = $false
+            Remove-Item -LiteralPath $updatedFromFile -Force -ErrorAction SilentlyContinue
+            Show-Notice "PotatoGuard updated to $VERSION" "It installed itself while you were away (was $($script:updatedFrom)). Nothing else changed."
         }
         # The check runs while you are away; the notice waits until you are back,
         # and only then is the version recorded as announced (FR-31).
@@ -2743,6 +3033,11 @@ while ($true) {
                 $selfProc = [System.Diagnostics.Process]::GetCurrentProcess()
                 [void][PCG]::EmptyWorkingSet($selfProc.Handle)
                 if ($script:ptrWatch) { [PointerWatch]::Warm() }    # FR-43: hook code back in memory
+            } catch {}
+            try {                                                       # BL-2..BL-7
+                if ($script:brain.day -ne $now.Date.ToString('yyyy-MM-dd')) { Fade-Brain }
+                Apply-Brain
+                Save-Brain
             } catch {}
             [GC]::Collect()
             if ($skipUntil.Count -gt 0) {
