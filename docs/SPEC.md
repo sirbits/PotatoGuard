@@ -633,3 +633,17 @@ The setup package is flat: every file is unpacked side by side.
 
 Spec and code move together. A change in behaviour requires a spec change and
 a changelog entry. Current: **1.7.0**.
+
+## 11. Backlog
+
+- **BL-1 - Automatic updates, chosen at install.** The setup offers a choice,
+  *Install updates automatically* (on by default). When it is on, a newer
+  release found per FR-31 is downloaded, checked against its size and SHA-256
+  (and the pinned certificate, FR-33), and installed silently with no click,
+  only while the user is away (idle 5 min+), memory is not critical and no
+  program is hung. The user is told afterwards ("Updated to X"). A failed check
+  runs nothing and falls back to the click-to-update notice. Off keeps today's
+  click-to-update behaviour. The choice is stored as a marker file beside the
+  log, can be changed from the tray menu, and is removed by uninstall. This
+  relaxes FR-31's "no installation without the user's click" for users who opt
+  in; that line changes with it.
