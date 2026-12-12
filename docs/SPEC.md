@@ -1,6 +1,6 @@
 # PotatoGuard - Specification
 
-**Version:** 1.8.1
+**Version:** 1.9.0
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -516,11 +516,12 @@ named `no-pointer-watch` beside the log turns it off.
 counts the late moves and with no hook counts none.
 
 ### FR-44 - Learned triggers
-While the user is present (input within 5 s), each tick adds one sample to a
+While the user is present (input within 10 s), each tick adds one sample
+(two for a strong lag: a pointer wait of 500 ms+ or a stall) to a
 processor bucket (5% steps) and a free-memory bucket (100 MB steps), marked if
 lag was felt: the measured pointer (FR-43), the window in front (FR-40) or a
 stall. The pointer-rescue processor level becomes the lowest bucket from 60%
-with 20+ samples and a quarter or more felt as lag, kept within 75..95%. The
+with 8+ samples and a quarter or more felt as lag, kept within 75..95%. The
 "tight" memory level becomes the highest bucket with the same proof, kept
 within the default and 1.5 times it.
 **Acceptance:** `Get-LearnedCpuTrigger`, `Get-LearnedFreeTrigger` under test.
@@ -529,19 +530,19 @@ within the default and 1.5 times it.
 Every fix taken while lag is fresh (pointer rescue, lifting every limit,
 releasing memory, stepping background down) is judged 10 s later: it worked if
 no lag was felt after its first 2 s. Score = (worked + 1) / (tries + 2). Once
-lifting every limit has 5+ tries and scores 0.15 above the pointer rescue, it
+lifting every limit has 3+ tries and scores 0.15 above the pointer rescue, it
 is used first.
 **Acceptance:** `Get-FixScore`, `Test-PreferLiftAll` under test.
 
 ### FR-46 - Learned culprits
 For each program held back while the user is present, the guardian counts the
 ticks and those with lag. A program whose lag rate is 0.2 or more above the
-average, over 10+ samples, is held back gently from then on: priority and disk
+average, over 5+ samples, is held back gently from then on: priority and disk
 priority only, never efficiency mode or off a core.
 **Acceptance:** `Get-Blame` under test.
 
 ### FR-47 - The user's programs
-Time in front is counted per program. The five with 30+ minutes (fading) are
+Time in front is counted per program. Time counts while input came within 60 s. The five with 15+ minutes (fading) are
 treated as the user's: held back gently (FR-46) and never released from memory
 except by a deep (emergency) pass.
 **Acceptance:** `Get-Favourites` under test.
@@ -549,7 +550,7 @@ except by a deep (emergency) pass.
 ### FR-48 - Acting before lag
 Every 10 s while present the state (processor in 20% steps, free memory in
 250 MB steps, program in front) is noted, and marked if lag follows within a
-minute. A state with 10+ samples, half or more followed by lag, starts the
+minute. A state with 5+ samples, half or more followed by lag, starts the
 memory relief (when free memory is under 1.5 times the tight level) and steps
 background programs down (at 50%+ processor) for 30 s, logged at most every
 5 minutes.
@@ -562,6 +563,31 @@ from nothing. All counts live in `brain.json` beside the log, are saved every
 5 minutes and fade 10% a day; uninstall removes them with the folder.
 **Acceptance:** `Get-BrainSummary` names the triggers and the default they
 replaced.
+
+### FR-50 - A small learning model
+A logistic regression of 8 weights, trained online without any library: from
+the processor, free memory share, commit, programs held back (up to 5), the
+hour (as a circle) and lag in the last minute, it gives the chance of lag in
+the next 30 s. Every 5 s while present a moment is noted; 30 s later it is
+labelled (lag or not) and one gradient step is taken (rate 0.05, lag weighted
+4 times, light L2). After 150 moments, a 60%+ chance starts the FR-48 early
+relief. Weights live in `brain.json` and are kept across restarts.
+**Acceptance:** `Get-LagFeatures`, `Get-LagProbability`, `Step-Model`,
+`Test-ModelWarns` under test; trained on busy versus calm moments it gives
+the first over 80% and the second under 20%.
+
+### FR-51 - Naming the program behind pointer lag
+The guardian notes when each program starts being held back. Measured pointer
+lag (FR-43) within 60 s of that names the newest such program in the log as
+the likely cause, adds three lag samples to its blame, and from its second
+naming holds it back gently at once (FR-46). A lag with a named cause is not
+counted against the other programs held back at the time.
+**Acceptance:** `Get-LikelyCause` under test; a replay on a real `brain.json`
+names only the program held back just before the lag.
+
+### FR-52 - The learning file is safe
+A `brain.json` that cannot be read is moved to `brain.json.bad`, logged, and
+learning starts again from nothing.
 
 ## 6. Safety requirements
 
@@ -647,6 +673,7 @@ replaced.
 | FR-41 | `Clean-Temp`, `Test-TempDeletable`, temp block in main loop, `temp-clean.txt` |
 | FR-43 | `PointerWatch` (hook thread), `Get-PointerVerdict`, pointer block and sleep break in main loop, `no-pointer-watch` |
 | FR-44..49 | learning block (`Load-Brain`, `Update-Brain`, `Apply-Brain`, `Fade-Brain`, `Save-Brain`, `Get-BrainSummary`, `Test-Gentle`), `brain.json`, `learned.txt` |
+| FR-50..52 | `Get-LagFeatures`, `Get-LagProbability`, `Step-Model`, `Test-ModelWarns`, `Get-LikelyCause`, `$script:heldAt`, `Load-Brain` recovery |
 | FR-42 | `$never` pointer path, `Test-PointerSafe`, `Test-PointerAtRisk`, `Rescue-Pointer`, pointer block in main loop |
 | FR-12 | `param(-Rescue)`, `Invoke-Rescue`, `rescue.vbs` |
 | FR-13 | `Write-Journal` |
@@ -696,7 +723,7 @@ The setup package is flat: every file is unpacked side by side.
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **1.8.1**.
+a changelog entry. Current: **1.9.0**.
 
 ## 11. Backlog
 

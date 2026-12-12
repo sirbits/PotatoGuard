@@ -1,4 +1,4 @@
-# PotatoGuard 1.8.1 - self-healing, maximum-aggression mode.
+# PotatoGuard 1.9.0 - self-healing, maximum-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -98,7 +98,7 @@
 
 param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then exit
 
-$VERSION = '1.8.1'
+$VERSION = '1.9.0'
 # When releases are signed, put the signing certificate's thumbprint here and a
 # setup that is not signed by it is refused (FR-33). See tools\make-installer.ps1
 # -CertThumbprint. Empty: releases are not signed, and the published size and
@@ -1134,7 +1134,7 @@ $script:brainStats = @{ trims = 0; calms = 0 }
 
 function New-Brain {
     return @{ cpuN = @(0.0) * 21; cpuL = @(0.0) * 21; freeN = @(0.0) * 41; freeL = @(0.0) * 41
-              fix = @{}; blame = @{}; fav = @{}; sig = @{}; day = (Get-Date).Date.ToString('yyyy-MM-dd') }
+              fix = @{}; blame = @{}; fav = @{}; sig = @{}; cause = @{}; w = @(0.0) * 8; wn = 0.0; day = (Get-Date).Date.ToString('yyyy-MM-dd') }
 }
 
 function ConvertTo-Table($o) {
@@ -1148,7 +1148,7 @@ function Load-Brain {
     try {
         if (Test-Path $brainFile) {
             $j = Get-Content $brainFile -Raw | ConvertFrom-Json
-            foreach ($k in 'cpuN', 'cpuL', 'freeN', 'freeL') {
+            foreach ($k in 'cpuN', 'cpuL', 'freeN', 'freeL', 'w') {
                 $a = @($j.$k | ForEach-Object { [double]$_ })
                 if ($a.Count -eq $b[$k].Count) { $b[$k] = $a }
             }
@@ -1158,9 +1158,15 @@ function Load-Brain {
                 $b[$k] = $t
             }
             $b.fav = ConvertTo-Table $j.fav
+            $b.cause = ConvertTo-Table $j.cause
+            if ($j.wn) { $b.wn = [double]$j.wn }
             if ($j.day) { $b.day = "$($j.day)" }
         }
-    } catch {}
+    } catch {
+        # A damaged file is kept aside for a look, and learning starts again.
+        try { Move-Item -LiteralPath $brainFile -Destination ($brainFile + '.bad') -Force } catch {}
+        try { Write-Log 'learning file was damaged: kept as brain.json.bad, starting from nothing' } catch {}
+    }
     $script:brain = $b
 }
 
@@ -1170,10 +1176,10 @@ function Save-Brain {
 
 # ---- pure rules, under test ----
 # FR-44: the lowest processor level (5% steps, from 60%) where a quarter or
-# more of 20+ samples felt lag; the default when nothing is proven. 75..95.
+# more of 8+ samples felt lag (1.9: was 20); the default when nothing is proven. 75..95.
 function Get-LearnedCpuTrigger($n, $l, $default = 95) {
     for ($i = 12; $i -le 19; $i++) {
-        if ($n[$i] -ge 20 -and ($l[$i] / $n[$i]) -ge 0.25) { return [math]::Max(75, [math]::Min($default, $i * 5)) }
+        if ($n[$i] -ge 8 -and ($l[$i] / $n[$i]) -ge 0.25) { return [math]::Max(75, [math]::Min($default, $i * 5)) }
     }
     return $default
 }
@@ -1182,7 +1188,7 @@ function Get-LearnedCpuTrigger($n, $l, $default = 95) {
 # never above 1.5 times it.
 function Get-LearnedFreeTrigger($n, $l, $default) {
     for ($i = $n.Count - 1; $i -ge 0; $i--) {
-        if ($n[$i] -ge 20 -and ($l[$i] / $n[$i]) -ge 0.25) {
+        if ($n[$i] -ge 8 -and ($l[$i] / $n[$i]) -ge 0.25) {
             return [int][math]::Max($default, [math]::Min($default * 1.5, ($i + 1) * 100))
         }
     }
@@ -1192,19 +1198,19 @@ function Get-LearnedFreeTrigger($n, $l, $default) {
 function Get-FixScore($ok, $bad) { return ([double]$ok + 1) / ([double]$ok + [double]$bad + 2) }
 # FR-45: lift every limit at once when that has clearly worked better.
 function Test-PreferLiftAll($pointer, $all) {
-    if (-not $all -or ([double]$all.ok + [double]$all.bad) -lt 5) { return $false }
+    if (-not $all -or ([double]$all.ok + [double]$all.bad) -lt 3) { return $false }
     $p = if ($pointer) { Get-FixScore $pointer.ok $pointer.bad } else { 0.5 }
     return (Get-FixScore $all.ok $all.bad) -ge ($p + 0.15)
 }
 # FR-46: how much more often lag follows while this program is held back than
 # on average. 0 until 10 samples.
 function Get-Blame($busy, $lag, $baseRate) {
-    if ([double]$busy -lt 10) { return 0 }
+    if ([double]$busy -lt 5) { return 0 }
     return ([double]$lag / [double]$busy) - $baseRate
 }
 # FR-47: the programs you keep in front: 30+ minutes (fading), top five.
 function Get-Favourites($fav) {
-    return @($fav.GetEnumerator() | Where-Object { [double]$_.Value -ge 1800 } |
+    return @($fav.GetEnumerator() | Where-Object { [double]$_.Value -ge 900 } |
         Sort-Object { [double]$_.Value } -Descending | Select-Object -First 5 | ForEach-Object { $_.Key })
 }
 # FR-48: a state, coarse enough to recur: processor in 20% steps, free memory in
@@ -1212,7 +1218,7 @@ function Get-Favourites($fav) {
 function Get-StateKey($cpu, $free, $front) {
     return "c$([math]::Min(4, [int][math]::Floor($cpu / 20)))-f$([math]::Min(8, [int][math]::Floor($free / 250)))-$front"
 }
-function Test-StateRisky($s) { return $s -and [double]$s.n -ge 10 -and ([double]$s.hit / [double]$s.n) -ge 0.5 }
+function Test-StateRisky($s) { return $s -and [double]$s.n -ge 5 -and ([double]$s.hit / [double]$s.n) -ge 0.5 }
 
 # ---- learning step, once a tick ----
 function Add-Count($t, $name, $field, $by = 1) {
@@ -1224,16 +1230,62 @@ function Register-Fix($name) {
     [void]$script:pendingFix.Add(@{ name = $name; at = (Get-Date) })
 }
 
-function Update-Brain($procs, $present, $lagNow, $cpu, $free, $frontName, $tickSec) {
+# ---- FR-50: a small learning model -------------------------------------------
+# Logistic regression, trained online one moment at a time (8 numbers, no
+# library): from the processor, memory, commit, how many programs are held
+# back, the hour and whether lag was just felt, the chance of lag in the next
+# 30 s. Lag is rare, so a lag moment weighs 4 times a calm one.
+function Get-LagFeatures($cpu, $freeFrac, $commit, $held, $hour, $recentLag) {
+    $a = 2 * [math]::PI * $hour / 24
+    return @(1.0, ($cpu / 100.0), (1.0 - [math]::Max(0, [math]::Min(1, $freeFrac))), ($commit / 100.0),
+             [math]::Min(1.0, $held / 5.0), [math]::Sin($a), [math]::Cos($a), [double]$recentLag)
+}
+function Get-LagProbability($w, $x) {
+    $z = 0.0; for ($i = 0; $i -lt $x.Count; $i++) { $z += [double]$w[$i] * [double]$x[$i] }
+    $z = [math]::Max(-30, [math]::Min(30, $z))
+    return 1.0 / (1.0 + [math]::Exp(-$z))
+}
+function Step-Model($w, $x, $y, $lr = 0.05) {
+    $p = Get-LagProbability $w $x
+    $g = ($p - $y) * $(if ($y -ge 1) { 4.0 } else { 1.0 })
+    $n = @(0.0) * $w.Count
+    for ($i = 0; $i -lt $w.Count; $i++) { $n[$i] = [double]$w[$i] - $lr * ($g * [double]$x[$i] + 0.001 * [double]$w[$i]) }
+    return $n
+}
+# Acts only once it has seen 150 moments, and only on a 60% chance or more.
+function Test-ModelWarns($wn, $p) { return [double]$wn -ge 150 -and $p -ge 0.6 }
+
+# ---- FR-51: the program behind pointer lag ------------------------------------
+# Pointer lag that starts within a minute of a program being held back points at
+# that program: the newest one is named, blamed three times over, and held
+# gently at once after the second time.
+function Get-LikelyCause($heldAt, $now) {
+    $best = $null; $bestAt = [datetime]::MinValue
+    foreach ($k in $heldAt.Keys) {
+        $t = $heldAt[$k]
+        if (($now - $t).TotalSeconds -le 60 -and $t -gt $bestAt) { $best = $k; $bestAt = $t }
+    }
+    return $best
+}
+
+$script:modelQueue = New-Object System.Collections.ArrayList
+$script:modelAt = [datetime]::MinValue
+$script:heldAt = @{}
+$script:prevHeld = @{}
+$script:lagP = 0.0
+
+# $lagW: 0 none, 1 lag, 2 strong lag (a frozen pointer or a stall) counted twice.
+# 1.9: present means input within 10 s (was 5); time in front counts within 60 s.
+function Update-Brain($procs, $idleSec, $lagW, $ptrLag, $cpu, $free, $commit, $total, $frontName, $tickSec) {
     $b = $script:brain; $now = Get-Date
+    $lagNow = $lagW -gt 0
+    $present = $idleSec -le 10
     if ($lagNow) { $script:lagAt = $now }
-    # fixes taken by the rest of the loop while lag was fresh
     if (($now - $script:lagAt).TotalSeconds -le 5) {
         if ($stats.trims -gt $script:brainStats.trims) { Register-Fix 'release memory' }
         if ($stats.calms -gt $script:brainStats.calms) { Register-Fix 'step down background' }
     }
     $script:brainStats.trims = $stats.trims; $script:brainStats.calms = $stats.calms
-    # FR-45: a fix worked if no lag was felt 2..10 s after it
     for ($i = $script:pendingFix.Count - 1; $i -ge 0; $i--) {
         $f = $script:pendingFix[$i]
         if (($now - $f.at).TotalSeconds -lt 10) { continue }
@@ -1241,21 +1293,55 @@ function Update-Brain($procs, $present, $lagNow, $cpu, $free, $frontName, $tickS
         Add-Count $b.fix $f.name $field
         $script:pendingFix.RemoveAt($i)
     }
+    # who is held back now, and since when (FR-51)
+    $held = @{}
+    foreach ($m in $lowered, $throttled, $ecoSet, $affSet) {
+        foreach ($id in $m.Keys) { if ($procs.ContainsKey($id) -and $procs[$id].Name) { $held[$procs[$id].Name] = $true } }
+    }
+    foreach ($n in $held.Keys) { if (-not $script:prevHeld.ContainsKey($n)) { $script:heldAt[$n] = $now } }
+    foreach ($n in @($script:heldAt.Keys)) { if (-not $held.ContainsKey($n)) { $script:heldAt.Remove($n) } }
+    $script:prevHeld = $held
+    $explained = $false
+    if ($ptrLag) {
+        $c = Get-LikelyCause $script:heldAt $now
+        if ($c) {
+            $explained = $true      # the lag has a named cause: bystanders are not blamed for it
+            $b.cause[$c] = [double]$b.cause[$c] + 1
+            Add-Count $b.blame $c 'busy' 3; Add-Count $b.blame $c 'lag' 3
+            $secs = [int]($now - $script:heldAt[$c]).TotalSeconds
+            Write-Log "pointer lag began $secs s after $c was held back: $c is the likely cause ($([int]$b.cause[$c]) times)"
+            $script:heldAt.Remove($c)
+            if ($b.cause[$c] -ge 2 -and -not $script:gentle.Contains($c)) {
+                [void]$script:gentle.Add($c)
+                Write-Log "learned: $c holds up the pointer when held back hard; it is held back gently from now on"
+            }
+        }
+    }
+    if ($frontName -and $idleSec -lt 60) { $b.fav[$frontName] = [double]$b.fav[$frontName] + $tickSec }
+    # FR-50: features now; the label comes 30 s later
+    $freeFrac = if ($total -gt 0) { $free / $total } else { 0.5 }
+    $recent = if (($now - $script:lagAt).TotalSeconds -le 60 -and -not $lagNow) { 1 } else { 0 }
+    $x = Get-LagFeatures $cpu $freeFrac $commit $held.Count $now.Hour $recent
+    $script:lagP = Get-LagProbability $b.w $x
+    if ($lagNow) { foreach ($e in $script:modelQueue) { if (($now - $e.at).TotalSeconds -le 30) { $e.y = 1 } } }
+    while ($script:modelQueue.Count -gt 0 -and ($now - $script:modelQueue[0].at).TotalSeconds -gt 30) {
+        $e = $script:modelQueue[0]; $script:modelQueue.RemoveAt(0)
+        $b.w = Step-Model $b.w $e.x $e.y
+        $b.wn = [double]$b.wn + 1
+    }
     if (-not $present) { return }
-    # FR-44
+    if (($now - $script:modelAt).TotalSeconds -ge 5) {
+        $script:modelAt = $now
+        [void]$script:modelQueue.Add(@{ at = $now; x = $x; y = $(if ($lagNow) { 1 } else { 0 }) })
+    }
+    # FR-44 (a strong lag counts twice)
     $ci = [math]::Min(20, [math]::Max(0, [int][math]::Floor($cpu / 5)))
     $fi = [math]::Min(40, [math]::Max(0, [int][math]::Floor($free / 100)))
-    $b.cpuN[$ci] += 1; $b.freeN[$fi] += 1
-    if ($lagNow) { $b.cpuL[$ci] += 1; $b.freeL[$fi] += 1 }
-    # FR-46: who was being held back while you used the PC
-    $held = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
-    foreach ($m in $lowered, $throttled, $ecoSet, $affSet) {
-        foreach ($id in $m.Keys) { if ($procs.ContainsKey($id) -and $procs[$id].Name) { [void]$held.Add($procs[$id].Name) } }
-    }
-    foreach ($n in $held) { Add-Count $b.blame $n 'busy'; if ($lagNow) { Add-Count $b.blame $n 'lag' } }
-    # FR-47
-    if ($frontName) { $b.fav[$frontName] = [double]$b.fav[$frontName] + $tickSec }
-    # FR-48: one state every 10 s; marked if lag follows within a minute
+    $wgt = [math]::Max(1, $lagW)
+    $b.cpuN[$ci] += $wgt; $b.freeN[$fi] += $wgt
+    if ($lagNow) { $b.cpuL[$ci] += $wgt; $b.freeL[$fi] += $wgt }
+    if (-not $explained) { foreach ($n in $held.Keys) { Add-Count $b.blame $n 'busy' $wgt; if ($lagNow) { Add-Count $b.blame $n 'lag' $wgt } } }
+    # FR-48
     if ($lagNow) { foreach ($e in $script:sigQueue) { if (($now - $e.at).TotalSeconds -le 60) { $e.hit = $true } } }
     while ($script:sigQueue.Count -gt 0 -and ($now - $script:sigQueue[0].at).TotalSeconds -gt 60) {
         $e = $script:sigQueue[0]; $script:sigQueue.RemoveAt(0)
@@ -1266,10 +1352,13 @@ function Update-Brain($procs, $present, $lagNow, $cpu, $free, $frontName, $tickS
         $script:sigAt = $now
         [void]$script:sigQueue.Add(@{ at = $now; key = $key; hit = $lagNow })
     }
-    if (-not $lagNow -and (Test-StateRisky $b.sig[$key])) {
+    $why = ''
+    if (-not $lagNow -and (Test-StateRisky $b.sig[$key])) { $why = "lag usually follows this state ($key)" }
+    elseif (-not $lagNow -and (Test-ModelWarns $b.wn $script:lagP)) { $why = "the model gives lag a $([int](100 * $script:lagP))% chance in the next 30 s" }
+    if ($why) {
         if ($now -ge $script:predictUntil -and ($now - $script:predictLogAt).TotalMinutes -ge 5) {
             $script:predictLogAt = $now
-            Write-Log "learned: lag usually follows this state ($key); making room before it comes"
+            Write-Log "learned: $why; making room before it comes"
         }
         $script:predictUntil = $now.AddSeconds(30)
     }
@@ -1286,6 +1375,7 @@ function Apply-Brain {
     $script:gentle.Clear(); $script:favSet.Clear()
     foreach ($n in @($b.blame.Keys)) { if ((Get-Blame $b.blame[$n].busy $b.blame[$n].lag $base) -ge 0.2) { [void]$script:gentle.Add($n) } }
     foreach ($n in (Get-Favourites $b.fav)) { [void]$script:favSet.Add($n); [void]$script:gentle.Add($n) }
+    foreach ($n in @($b.cause.Keys)) { if ([double]$b.cause[$n] -ge 2) { [void]$script:gentle.Add($n) } }   # FR-51
 }
 
 # Once a day every count fades 10%.
@@ -1300,6 +1390,7 @@ function Fade-Brain {
         }
     }
     foreach ($n in @($b.fav.Keys)) { $b.fav[$n] = [double]$b.fav[$n] * 0.9; if ($b.fav[$n] -lt 60) { $b.fav.Remove($n) } }
+    foreach ($n in @($b.cause.Keys)) { $b.cause[$n] = [double]$b.cause[$n] * 0.9; if ($b.cause[$n] -lt 0.5) { $b.cause.Remove($n) } }
     $b.day = (Get-Date).Date.ToString('yyyy-MM-dd')
 }
 
@@ -1315,6 +1406,9 @@ function Get-BrainSummary {
     if ($fx.Count) { $lines += 'Fixes: ' + ($fx -join '; ') + '.' }
     if ($script:gentle.Count) { $lines += 'Held back gently (lag followed when held hard, or used most): ' + (@($script:gentle) -join ', ') + '.' }
     if ($script:favSet.Count) { $lines += 'Treated as yours, never trimmed except in an emergency: ' + (@($script:favSet) -join ', ') + '.' }
+    $cz = @($b.cause.GetEnumerator() | Sort-Object { [double]$_.Value } -Descending | Select-Object -First 3 | ForEach-Object { "$($_.Key) ($([math]::Round([double]$_.Value)) times)" })
+    if ($cz.Count) { $lines += 'Named as the cause of pointer lag: ' + ($cz -join ', ') + '.' }
+    $lines += if ([double]$b.wn -ge 150) { "Prediction model: trained on $([int]$b.wn) moments; it acts on a 60%+ chance of lag in the next 30 s (now $([int](100 * $script:lagP))%)." } else { "Prediction model: still learning ($([int]$b.wn) of 150 moments)." }
     $risky = @($b.sig.GetEnumerator() | Where-Object { Test-StateRisky $_.Value } | ForEach-Object { $_.Key })
     if ($risky.Count) { $lines += "States that come before lag, acted on early: $($risky.Count)." }
     $lines += 'Everything fades 10% a day. To start from nothing, use Forget what was learned in the tray menu.'
@@ -2797,9 +2891,11 @@ while ($true) {
         # BL-2..BL-6: learn from what was felt this tick.
         $tickSec = 0
         if ($script:lastTick) { $tickSec = [math]::Min(30, [math]::Max(0, ($tickStart - $script:lastTick).TotalSeconds)) }
-        $lagFelt = ($pv -eq 'lag') -or (Test-UiSlow $fLag) -or $stallNow
+        $lagW = 0
+        if (($pv -eq 'lag') -or (Test-UiSlow $fLag)) { $lagW = 1 }
+        if ($stallNow -or ($pv -eq 'lag' -and $pw[2] -ge 500)) { $lagW = 2 }
         $fnNow = (Front-Name $procs)[1]
-        try { Update-Brain $procs ([PCG]::IdleSeconds() -le 5) $lagFelt $cpu $avail $fnNow $tickSec } catch {}
+        try { Update-Brain $procs ([PCG]::IdleSeconds()) $lagW ($pv -eq 'lag') $cpu $avail $commit $total $fnNow $tickSec } catch {}
         $script:lastTick = Get-Date
 
         # ---- rhythm (FR-38): which hours of the week usually bring pressure.

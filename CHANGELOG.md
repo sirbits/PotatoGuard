@@ -1,5 +1,23 @@
 # Changelog
 
+## 1.9.0 - 2026-12-12
+
+- **Learns several times faster.** A lesson now needs 8 moments, not 20. A
+  frozen pointer or a stall counts double. Time with you at the PC is counted
+  properly: on real use, 1.8 took only 70 samples in several hours and saw
+  3 minutes of Firefox (FR-44..48).
+- **A small learning model.** An 8-number model, trained as you work, learns
+  which mixes of processor, memory, held-back programs and hour lead to lag. It
+  starts making room once it has seen 150 moments and gives lag a 60% or higher
+  chance in the next 30 s (FR-50).
+- **Names the program behind pointer lag.** When the pointer lags within a
+  minute of a program being held back, the log names that program. From the
+  second time it is held back gently. Other programs held back at the same time
+  are not blamed (FR-51).
+- **Tested on real data.** The learning was replayed on this PC's own learning
+  file. That replay found and fixed a program being wrongly blamed. A damaged
+  learning file is now kept aside and learning starts again (FR-52).
+
 ## 1.8.1 - 2026-12-12
 
 - **No false stall after sleep.** In the first 2 minutes after the PC wakes,

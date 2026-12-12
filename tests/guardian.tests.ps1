@@ -87,7 +87,7 @@ Check 'the payload is not signed with an unpinned certificate' `
 Write-Host '  guardian rules'
 . ([scriptblock]::Create((Get-FunctionsText $guardian @('Get-SkipMinutes', 'Get-PressureState', 'Get-SystemLoad',
     'Format-Report', 'Test-PackageTrust', 'Test-UpdateNewer', 'Get-Trend',
-    'Get-Footprint', 'Get-ForeseenNeed', 'Get-RhythmSlot', 'Get-RhythmValue', 'Test-RhythmBusy', 'Get-RescuePlan', 'Test-UiSlow', 'Test-TempDeletable', 'Test-PointerAtRisk', 'Get-PointerVerdict', 'Get-LearnedCpuTrigger', 'Get-LearnedFreeTrigger', 'Get-FixScore', 'Test-PreferLiftAll', 'Get-Blame', 'Get-Favourites', 'Get-StateKey', 'Test-StateRisky', 'Test-WakeSettling'))))
+    'Get-Footprint', 'Get-ForeseenNeed', 'Get-RhythmSlot', 'Get-RhythmValue', 'Test-RhythmBusy', 'Get-RescuePlan', 'Test-UiSlow', 'Test-TempDeletable', 'Test-PointerAtRisk', 'Get-PointerVerdict', 'Get-LearnedCpuTrigger', 'Get-LearnedFreeTrigger', 'Get-FixScore', 'Test-PreferLiftAll', 'Get-Blame', 'Get-Favourites', 'Get-StateKey', 'Test-StateRisky', 'Test-WakeSettling', 'Get-LagFeatures', 'Get-LagProbability', 'Step-Model', 'Test-ModelWarns', 'Get-LikelyCause'))))
 
 Check 'backoff doubles and stops at two hours' `
     ((Get-SkipMinutes 1) -eq 10 -and (Get-SkipMinutes 2) -eq 20 -and (Get-SkipMinutes 3) -eq 40 -and
@@ -168,11 +168,11 @@ $cn[17] = 30; $cl[17] = 10
 Check 'lag proven at 85% moves the trigger there' ((Get-LearnedCpuTrigger $cn $cl 95) -eq 85)
 $cn[12] = 40; $cl[12] = 20
 Check 'the trigger never goes under 75%' ((Get-LearnedCpuTrigger $cn $cl 95) -eq 75)
-$cn = @(0.0) * 21; $cl = @(0.0) * 21; $cn[17] = 10; $cl[17] = 9
+$cn = @(0.0) * 21; $cl = @(0.0) * 21; $cn[17] = 5; $cl[17] = 5
 Check 'too few samples prove nothing' ((Get-LearnedCpuTrigger $cn $cl 95) -eq 95)
 $fn = @(0.0) * 41; $fl = @(0.0) * 41
 Check 'no proof keeps the memory default' ((Get-LearnedFreeTrigger $fn $fl 1600) -eq 1600)
-$fn[19] = 25; $fl[19] = 10
+$fn[19] = 10; $fl[19] = 4
 Check 'lag proven at 1.9 GB free raises the tight level' ((Get-LearnedFreeTrigger $fn $fl 1600) -eq 2000)
 $fn[35] = 25; $fl[35] = 25
 Check 'the tight level never passes 1.5 times the default' ((Get-LearnedFreeTrigger $fn $fl 1600) -eq 2400)
@@ -180,10 +180,10 @@ Check 'an untried fix scores one half' ((Get-FixScore 0 0) -eq 0.5)
 Check 'a fix that always worked scores high' ((Get-FixScore 8 0) -gt 0.85)
 Check 'lifting all is preferred once proven better' (Test-PreferLiftAll @{ ok = 1; bad = 5 } @{ ok = 6; bad = 0 })
 Check 'lifting all is not preferred on few tries' (-not (Test-PreferLiftAll @{ ok = 0; bad = 3 } @{ ok = 2; bad = 0 }))
-Check 'blame needs 10 samples' ((Get-Blame 5 5 0.1) -eq 0)
+Check 'blame needs 5 samples' ((Get-Blame 4 4 0.1) -eq 0)
 Check 'a program followed by lag is blamed' ((Get-Blame 20 10 0.1) -ge 0.2)
 Check 'a program like any other is not blamed' ((Get-Blame 20 3 0.1) -lt 0.2)
-$fav = @{ Code = 9000.0; firefox = 5000.0; notepad = 300.0 }
+$fav = @{ Code = 9000.0; firefox = 1000.0; notepad = 300.0 }
 $fv = @(Get-Favourites $fav)
 Check 'the programs you use most are yours' ($fv.Count -eq 2 -and $fv[0] -eq 'Code')
 Check 'a state key is coarse' ((Get-StateKey 93 1720 'Code') -eq 'c4-f6-Code')
@@ -191,6 +191,26 @@ Check 'a state that usually comes before lag is risky' (Test-StateRisky @{ n = 1
 Check 'a state with few samples is not risky' (-not (Test-StateRisky @{ n = 4; hit = 4 }))
 Check 'a late tick 30 s after waking is Windows settling' (Test-WakeSettling 30)
 Check 'a late tick 5 minutes after waking is a stall' (-not (Test-WakeSettling 300))
+# 1.9: faster learning.
+$cn = @(0.0) * 21; $cl = @(0.0) * 21; $cn[17] = 8; $cl[17] = 2
+Check 'eight samples are enough to learn a level' ((Get-LearnedCpuTrigger $cn $cl 95) -eq 85)
+Check 'a state with five samples can be learned' (Test-StateRisky @{ n = 5; hit = 3 })
+# FR-50: the model.
+$w0 = @(0.0) * 8
+$xCalm = Get-LagFeatures 20 0.6 50 0 14 0
+$xBusy = Get-LagFeatures 98 0.05 90 4 14 1
+Check 'an untrained model is undecided' ([math]::Abs((Get-LagProbability $w0 $xBusy) - 0.5) -lt 1e-9)
+$w = $w0
+for ($k = 0; $k -lt 300; $k++) { $w = Step-Model $w $xBusy 1; $w = Step-Model $w $xCalm 0; $w = Step-Model $w $xCalm 0 }
+Check 'the model learns that a busy, full PC lags' ((Get-LagProbability $w $xBusy) -gt 0.8) (Get-LagProbability $w $xBusy)
+Check 'the model learns that a calm PC does not' ((Get-LagProbability $w $xCalm) -lt 0.2) (Get-LagProbability $w $xCalm)
+Check 'the model does not act before 150 moments' (-not (Test-ModelWarns 100 0.9))
+Check 'the model acts on a 60% chance once trained' (Test-ModelWarns 200 0.65)
+# FR-51: naming the program behind pointer lag.
+$t0 = Get-Date
+$ha = @{ node = $t0.AddSeconds(-50); msedge = $t0.AddSeconds(-8); Code = $t0.AddSeconds(-300) }
+Check 'the program held back most recently is named' ((Get-LikelyCause $ha $t0) -eq 'msedge')
+Check 'a program held back long ago is not named' ($null -eq (Get-LikelyCause @{ Code = $t0.AddSeconds(-300) } $t0))
 Check 'with no sleep there is no settling' (-not (Test-WakeSettling ((Get-Date) - [datetime]::MinValue).TotalSeconds))
 
 # FR-37: footprints and foreseen need.
