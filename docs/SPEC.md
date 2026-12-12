@@ -1,6 +1,6 @@
 # PotatoGuard - Specification
 
-**Version:** 1.8.0
+**Version:** 1.8.1
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -186,6 +186,8 @@ The stall detector itself releases nothing; the ladder decides.
 releases memory while memory is not short; no deep pass while the user is
 present (`Get-RescuePlan`, under test); every escalation
 is journaled with free/commit and top consumers.
+A late tick within 2 minutes of waking from sleep (a gap over 2 minutes) is
+Windows settling, not a stall: it is logged and nothing is run (`Test-WakeSettling`).
 
 ### FR-12 - One-shot rescue
 `guardian.ps1 -Rescue` (via `rescue.vbs`) performs immediate relief - a
@@ -694,7 +696,7 @@ The setup package is flat: every file is unpacked side by side.
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **1.8.0**.
+a changelog entry. Current: **1.8.1**.
 
 ## 11. Backlog
 

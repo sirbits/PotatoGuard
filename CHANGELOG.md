@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.8.1 - 2026-12-12
+
+- **No false stall after sleep.** In the first 2 minutes after the PC wakes,
+  Windows is still settling, and one slow tick was taken for a stall: a full
+  rescue ran that freed nothing, and the learning counted it as lag. Such a
+  tick is now only logged (FR-11).
+
 ## 1.8.0 - 2026-12-11
 
 PotatoGuard now learns from what you feel on this PC.

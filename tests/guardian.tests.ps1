@@ -87,7 +87,7 @@ Check 'the payload is not signed with an unpinned certificate' `
 Write-Host '  guardian rules'
 . ([scriptblock]::Create((Get-FunctionsText $guardian @('Get-SkipMinutes', 'Get-PressureState', 'Get-SystemLoad',
     'Format-Report', 'Test-PackageTrust', 'Test-UpdateNewer', 'Get-Trend',
-    'Get-Footprint', 'Get-ForeseenNeed', 'Get-RhythmSlot', 'Get-RhythmValue', 'Test-RhythmBusy', 'Get-RescuePlan', 'Test-UiSlow', 'Test-TempDeletable', 'Test-PointerAtRisk', 'Get-PointerVerdict', 'Get-LearnedCpuTrigger', 'Get-LearnedFreeTrigger', 'Get-FixScore', 'Test-PreferLiftAll', 'Get-Blame', 'Get-Favourites', 'Get-StateKey', 'Test-StateRisky'))))
+    'Get-Footprint', 'Get-ForeseenNeed', 'Get-RhythmSlot', 'Get-RhythmValue', 'Test-RhythmBusy', 'Get-RescuePlan', 'Test-UiSlow', 'Test-TempDeletable', 'Test-PointerAtRisk', 'Get-PointerVerdict', 'Get-LearnedCpuTrigger', 'Get-LearnedFreeTrigger', 'Get-FixScore', 'Test-PreferLiftAll', 'Get-Blame', 'Get-Favourites', 'Get-StateKey', 'Test-StateRisky', 'Test-WakeSettling'))))
 
 Check 'backoff doubles and stops at two hours' `
     ((Get-SkipMinutes 1) -eq 10 -and (Get-SkipMinutes 2) -eq 20 -and (Get-SkipMinutes 3) -eq 40 -and
@@ -189,6 +189,9 @@ Check 'the programs you use most are yours' ($fv.Count -eq 2 -and $fv[0] -eq 'Co
 Check 'a state key is coarse' ((Get-StateKey 93 1720 'Code') -eq 'c4-f6-Code')
 Check 'a state that usually comes before lag is risky' (Test-StateRisky @{ n = 12; hit = 7 })
 Check 'a state with few samples is not risky' (-not (Test-StateRisky @{ n = 4; hit = 4 }))
+Check 'a late tick 30 s after waking is Windows settling' (Test-WakeSettling 30)
+Check 'a late tick 5 minutes after waking is a stall' (-not (Test-WakeSettling 300))
+Check 'with no sleep there is no settling' (-not (Test-WakeSettling ((Get-Date) - [datetime]::MinValue).TotalSeconds))
 
 # FR-37: footprints and foreseen need.
 Check 'a new high is taken at once' ((Get-Footprint 500 800) -eq 800)

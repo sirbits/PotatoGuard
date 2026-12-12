@@ -1,4 +1,4 @@
-# PotatoGuard 1.8.0 - self-healing, maximum-aggression mode.
+# PotatoGuard 1.8.1 - self-healing, maximum-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -98,7 +98,7 @@
 
 param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then exit
 
-$VERSION = '1.8.0'
+$VERSION = '1.8.1'
 # When releases are signed, put the signing certificate's thumbprint here and a
 # setup that is not signed by it is refused (FR-33). See tools\make-installer.ps1
 # -CertThumbprint. Empty: releases are not signed, and the published size and
@@ -2430,6 +2430,10 @@ $lastTrim = [datetime]::MinValue
 $lastWarn = [datetime]::MinValue
 $lastDisk = Get-Date
 $lastStall = [datetime]::MinValue
+$script:resumedAt = [datetime]::MinValue
+
+# FR-11: a late tick inside 2 minutes of waking from sleep is Windows settling.
+function Test-WakeSettling($secondsSinceResume) { return $secondsSinceResume -ge 0 -and $secondsSinceResume -lt 120 }
 $hist = New-Object System.Collections.Generic.List[object]   # recent (time, free MB)
 $busyRuns = 0; $calmRuns = 0
 $sleep = 10
@@ -2740,6 +2744,14 @@ while ($true) {
                 # did not. That used to be logged as "the PC stalled" and ran a full
                 # rescue after every wake-up.
                 Write-Log ("resumed after $([int]($late / 60000)) minutes asleep; nothing was done about it")
+                $script:resumedAt = $now
+            }
+            elseif ($late -gt 6000 -and -not (Test-WakeSettling (($now - $script:resumedAt).TotalSeconds))) {
+                # 1.8.1: the first minutes after sleep are Windows waking up (disk,
+                # drivers, network), not a stall: one tick took 30 s and ran a
+                # level-3 rescue that freed nothing. Only noted.
+                if (($now - $lastStall).TotalSeconds -ge 15) { Write-Log ("woke $([int]$late) ms late while Windows was still waking from sleep; nothing was done about it") }
+                $lastStall = $now
             }
             elseif ($late -gt 6000 -and ($now - $lastStall).TotalSeconds -ge 15) {
                 $lastStall = $now
@@ -2754,7 +2766,7 @@ while ($true) {
         # FR-42: someone is using the pointer while the PC strains: free it first.
         $ptrLate = 0
         if ($script:lastTick) { $ptrLate = ($tickStart - $script:lastTick).TotalMilliseconds - ($sleep * 1000) }
-        if ($ptrLate -gt 120000) { $ptrLate = 0 }
+        if ($ptrLate -gt 120000 -or (Test-WakeSettling (($tickStart - $script:resumedAt).TotalSeconds))) { $ptrLate = 0 }
         if (Test-PointerAtRisk ([PCG]::IdleSeconds()) $ptrLate $cpu $script:cpuTrigger) {
             Rescue-Pointer $procs ("{0}% processor, tick {1} ms late" -f $cpu, [int][math]::Max(0, $ptrLate))
         }
