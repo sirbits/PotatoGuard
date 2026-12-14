@@ -1,4 +1,4 @@
-# PotatoGuard - Specification
+﻿# PotatoGuard - Specification
 
 **Version:** 1.9.1
 **Status:** implemented
@@ -387,7 +387,7 @@ disappears with the measurement.
 ### FR-33 - Rollback and signature
 The installer stages and checks every file before it stops the running guardian,
 keeps the previous files in `previous\`, and, after starting the new version,
-waits up to 60 s for a heartbeat later than the start. If none arrives it
+waits up to 120 s (a slow PC can take a minute to start it) for a heartbeat later than the start. If none arrives it
 restores the previous files, starts them, logs the rollback and reports failure.
 Releases may be signed: `make-installer.ps1 -CertThumbprint` signs the setup, and
 `$PINNED_THUMBPRINT` in the guardian makes a setup that is not validly signed by

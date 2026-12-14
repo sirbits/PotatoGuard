@@ -175,6 +175,8 @@ $runDesc = 'PotatoGuard: keeps this PC responsive. Log: %ProgramData%\PCGuardian
 $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
 $existing = Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
 if (-not $isAdmin -and $existing -and $existing.Principal.RunLevel -eq 'Highest') {
+    # The swap above disabled it; Register-ScheduledTask used to enable it again.
+    Enable-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue | Out-Null
     '   kept the elevated sign-in task'
 } else {
     try {
@@ -190,13 +192,13 @@ $startedAt = Get-Date
 Start-ScheduledTask -TaskName $task
 
 # The new version must prove it is alive: a registered task proves nothing.
-if (-not (Test-GuardianBeat $beat $startedAt 60 $newVersion)) {
+if (-not (Test-GuardianBeat $beat $startedAt 120 $newVersion)) {
     if (Test-Path $prev) {
         # Stop the attempt first: with MultipleInstances IgnoreNew a half-started
         # new process would keep the previous version from being started.
         [void](Stop-Guardian $dir)
         $n = Restore-Previous $dir $prev $files
-        "The new version did not start within 60 seconds: put the previous version back ($n files) and started it."
+        "The new version did not start within 120 seconds: put the previous version back ($n files) and started it."
         try {
             Add-Content -Path (Join-Path $dir 'guardian.log') -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') +
                 "  update: the new version did not start; rolled back to the previous version ($n files)")
