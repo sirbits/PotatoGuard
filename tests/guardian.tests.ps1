@@ -336,6 +336,8 @@ $rise = @(0..19 | ForEach-Object { @{ at = $t0.AddSeconds($_ * 9); freed = 40; a
 Check 'FR-54: releases that raise free memory are not a shortage' (-not (Get-ShortageVerdict $rise $t0.AddSeconds(180) $t0))
 Check 'FR-54: under 3 minutes is not a shortage' (-not (Get-ShortageVerdict $flat $t0.AddSeconds(170) $t0.AddSeconds(10)))
 Check 'FR-54: no pressure, no shortage' (-not (Get-ShortageVerdict $flat $t0.AddSeconds(180) $null))
+Check 'BL-11: the mouse hook is off unless pointer-watch is present' ($gText.Contains("if ((Test-Path (Join-Path `$dir 'pointer-watch'))"))
+Check 'FR-55: the guardian looks for a stop request while it sleeps' ($gText.Contains('(Test-Path $stopFile)) { break }'))
 Check 'FR-55: a normal-rights install keeps an elevated sign-in task' ([IO.File]::ReadAllText((Join-Path $root 'install\install.ps1')).Contains("-not `$isAdmin -and `$existing -and `$existing.Principal.RunLevel -eq 'Highest'"))
 Check 'FR-55: the guardian leaves on a stop request newer than its start' ($gText.Contains("(Get-Item `$stopFile).LastWriteTime -gt `$script:startedAt"))
 Check 'FR-55: the guardian writes running.txt with its version' ($gText.Contains('"$PID $VERSION"'))

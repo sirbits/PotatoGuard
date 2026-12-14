@@ -463,7 +463,9 @@ public static class PointerWatch {
 '@
 $script:ptrWatch = $false
 $script:ptrLagRun = 0
-if (-not (Test-Path (Join-Path $dir 'no-pointer-watch'))) {
+# BL-11: off by default. The hook sits in the path of every mouse move, and a
+# busy .NET process (GC pauses, long ticks, self-trim) made the pointer lag.
+if ((Test-Path (Join-Path $dir 'pointer-watch')) -and -not (Test-Path (Join-Path $dir 'no-pointer-watch'))) {
     try { Add-Type -TypeDefinition $pointerSource; $script:ptrWatch = [PointerWatch]::Start() } catch {}
 }
 
@@ -3326,7 +3328,9 @@ while ($true) {
         # Sleep in small steps, pumping the tray's message queue so its menu and
         # balloon tips stay responsive without a second process or a busy loop.
         $wake = (Get-Date).AddSeconds($sleep)
+        $nap = 0
         while ((Get-Date) -lt $wake) {
+            if ((++$nap % 5) -eq 0 -and (Test-Path $stopFile)) { break }   # FR-55: hand over within a second
             if ($script:ptrWatch -and [PointerWatch]::SlowSoFar() -ge 3) { break }   # FR-43: act now
             [System.Windows.Forms.Application]::DoEvents()
             Start-Sleep -Milliseconds 200

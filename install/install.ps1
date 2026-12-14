@@ -72,7 +72,7 @@ function Test-GuardianRunning {
 function Stop-Guardian($dir) {
     if (-not (Test-GuardianRunning)) { return 'not running' }
     try { Set-Content -Path (Join-Path $dir 'stop.request') -Value (Get-Date -Format o) -Encoding ascii } catch {}
-    $deadline = (Get-Date).AddSeconds(20)
+    $deadline = (Get-Date).AddSeconds(45)
     while ((Get-Date) -lt $deadline) {
         if (-not (Test-GuardianRunning)) { return 'handed over' }
         Start-Sleep -Milliseconds 500

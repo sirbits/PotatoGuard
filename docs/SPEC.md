@@ -512,6 +512,16 @@ as well lifts every background limit. Three late moves end the guardian's sleep
 early. The hook never blocks, is re-installed every minute in case Windows
 dropped it, its code is touched after the guardian trims itself, and a file
 named `no-pointer-watch` beside the log turns it off.
+
+**Off by default since 1.9.1 (BL-11).** Every mouse and touchpad move waits for
+every low-level hook before the pointer moves, and this hook lives in a busy
+.NET process that pauses for garbage collection, runs multi-second ticks and
+trims its own memory. On 2026-12-14 the pointer lagged with the processor at
+30% and no paging, while touch still worked: the measuring hook was itself a
+cause of the lag it measured. The hook now runs only when a file named
+`pointer-watch` is beside the log; without it the FR-42 rescue is driven by
+processor load and late wake-ups (`Test-PointerAtRisk`), which add nothing to
+the pointer's path.
 **Acceptance:** `Get-PointerVerdict` under test; a live check with a slow hook
 counts the late moves and with no hook counts none.
 
@@ -617,6 +627,9 @@ with no gain is a shortage; releases that raise free memory are not; under
 3 minutes is not.
 
 ### FR-55 - Clean hand-over on upgrade
+(The guardian also checks for the stop request every second while it sleeps,
+so a hand-over takes about a second, not a whole tick.)
+
 The live guardian runs elevated, so a normal installer can neither read its
 command line nor stop it. The hand-over therefore does not depend on either:
 - the guardian writes `running.txt` (its process id and version) when it starts,
@@ -795,6 +808,6 @@ a changelog entry. Current: **1.9.1**.
 Done in 1.8.0: BL-1 (FR-31 automatic updates), BL-2 (FR-44), BL-3 (FR-45),
 BL-4 (FR-46), BL-5 (FR-47), BL-6 (FR-48), BL-7 (FR-49).
 
-Done in 1.9.1: BL-8 (FR-53, FR-54), BL-9 (FR-55), BL-10 (FR-56). Found on a real 8 GB PC on 2026-12-14:
+Done in 1.9.1: BL-8 (FR-53, FR-54), BL-9 (FR-55), BL-10 (FR-56), BL-11 (FR-43 hook off by default). Found on a real 8 GB PC on 2026-12-14:
 an hour at critical, 12.8 GB "released" 40 MB at a time and taken straight
 back, pointer lagging throughout. Nothing is open.

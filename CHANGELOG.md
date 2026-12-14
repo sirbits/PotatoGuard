@@ -16,6 +16,10 @@
   is still never emptied or throttled, but when it holds half the processor
   from the background while the PC is saturated, it steps to BelowNormal so
   the pointer and the window in front go first (FR-56).
+- **The pointer is no longer slowed by PotatoGuard's own watcher.** The mouse
+  hook that measured pointer lag sat in the path of every move, inside a busy
+  PowerShell process. It is now off unless a `pointer-watch` file is present
+  (FR-43, BL-11).
 - **Upgrades really replace the running copy.** The guardian runs elevated, so
   a normal installer could not stop it and took the old copy's heartbeat for
   the new one. The installer now asks it to hand over, checks the version that
