@@ -628,7 +628,9 @@ command line nor stop it. The hand-over therefore does not depend on either:
   consent prompt);
 - the installer counts the new version as started only when the heartbeat is
   fresh **and** `running.txt` names the new version, so the old guardian's
-  heartbeat can never pass for the new one.
+  heartbeat can never pass for the new one;
+- an installer without administrator rights keeps an elevated sign-in task as
+  it is instead of replacing it with a limited one.
 **Acceptance:** `Test-GuardianBeat` under test: a fresh heartbeat with the old
 version in `running.txt` is not the new version; with the new version it is.
 Found on 2026-12-14: a normal-rights upgrade to 1.9.1 reported success while

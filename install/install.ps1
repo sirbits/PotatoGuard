@@ -168,11 +168,21 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 # that needs administrator rights. If that cannot be registered (for example a
 # standard user), fall back to a normal per-user task so the guardian still runs.
 $runDesc = 'PotatoGuard: keeps this PC responsive. Log: %ProgramData%\PCGuardian\guardian.log'
-try {
-    $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Highest
-    Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force -Description $runDesc | Out-Null
-} catch {
-    Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $settings -Force -Description $runDesc | Out-Null
+# FR-55: a normal-rights upgrade must not downgrade an elevated registration.
+# Re-registering with RunLevel Highest needs administrator rights; the old
+# fallback silently swapped it for a limited task, and the guardian lost the
+# rights it needs. A task that is already elevated is kept as it is.
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$existing = Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+if (-not $isAdmin -and $existing -and $existing.Principal.RunLevel -eq 'Highest') {
+    '   kept the elevated sign-in task'
+} else {
+    try {
+        $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Highest
+        Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force -Description $runDesc | Out-Null
+    } catch {
+        Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $settings -Force -Description $runDesc | Out-Null
+    }
 }
 
 $beat = Join-Path $dir 'heartbeat.txt'
