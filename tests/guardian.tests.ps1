@@ -315,6 +315,20 @@ Check 'the administrator undo starts the services that were running before' `
     ($aText.Contains('running.ContainsKey') -and $aText.Contains('Start-Service -Name $n'))
 Check 'the guardian records the Bluetooth change, so uninstall can undo it' ($gText.Contains('bt-off.txt'))
 
+# ---- FR-57: touchpad revive (BL-12)
+. ([scriptblock]::Create((Get-FunctionsText $guardian @('ConvertFrom-RawDeviceName', 'Test-TouchpadRestart'))))
+Check 'FR-57: a raw device name maps to its device instance' ((ConvertFrom-RawDeviceName '\\?\HID#MSFT0001&Col02#5&3567a8c5&0&0001#{378de44c-56ef-11d1-bc8c-00a0c91405dd}') -eq 'HID\MSFT0001&COL02\5&3567A8C5&0&0001')
+$n0 = Get-Date '2026-12-14T14:00:00'
+$st = @(@{ at = $n0.AddSeconds(-30); kind = 'stall' }, @{ at = $n0.AddSeconds(-5); kind = 'stall' })
+Check 'FR-57: two stalls in a minute restart the touchpad' ((Test-TouchpadRestart $st @() $n0) -eq 'restart')
+Check 'FR-57: one stall does not' ((Test-TouchpadRestart @($st[1]) @() $n0) -eq 'none')
+Check 'FR-57: stalls older than a minute do not count' ((Test-TouchpadRestart $st @() $n0.AddSeconds(40)) -eq 'none')
+$bu = @(1..3 | ForEach-Object { @{ at = $n0.AddSeconds(-$_ * 10); kind = 'burst' } })
+Check 'FR-57: three bursts in a minute restart the touchpad' ((Test-TouchpadRestart $bu @() $n0) -eq 'restart')
+Check 'FR-57: a restart 5 minutes ago means wait' ((Test-TouchpadRestart $st @($n0.AddMinutes(-5)) $n0) -eq 'wait')
+Check 'FR-57: three restarts in the hour means give up' ((Test-TouchpadRestart $st @($n0.AddMinutes(-50), $n0.AddMinutes(-30), $n0.AddMinutes(-15)) $n0) -eq 'give-up')
+Check 'FR-57: the watch is raw input, not a hook' ($gText.Contains('RegisterRawInputDevices(r, 1') -and $gText.Contains('class TouchWatch'))
+
 # ---- FR-56: the user's list never outranks the pointer (BL-10)
 . ([scriptblock]::Create((Get-FunctionsText $guardian @('Test-KeptYields'))))
 Check 'FR-56: a protected program at 73% in the background yields at 90%' (Test-KeptYields 0.73 90 $false)

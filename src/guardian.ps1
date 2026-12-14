@@ -373,6 +373,95 @@ public static class PCG {
         } catch { return -1; }
     }
 }
+// FR-57: touchpad stall and burst watch. Raw input is a copy Windows posts to
+// this thread on the side; unlike a hook it is never in the pointer's path.
+public static class TouchWatch {
+    [StructLayout(LayoutKind.Sequential)] struct RID { public ushort Page, Usage; public uint Flags; public IntPtr Target; }
+    [StructLayout(LayoutKind.Sequential)] struct MSG { public IntPtr h; public uint msg; public IntPtr w; public IntPtr l; public uint t; public int x; public int y; }
+    [StructLayout(LayoutKind.Sequential)] struct PT { public int X, Y; }
+    [StructLayout(LayoutKind.Sequential)] struct RC { public int L, T, R, B; }
+    [StructLayout(LayoutKind.Sequential)] struct CI { public int cb; public int flags; public IntPtr cur; public PT pt; }
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern IntPtr CreateWindowEx(int ex, string cls, string name, int style, int x, int y, int w, int h, IntPtr parent, IntPtr menu, IntPtr inst, IntPtr p);
+    [DllImport("user32.dll")] static extern bool RegisterRawInputDevices(RID[] d, uint n, uint size);
+    [DllImport("user32.dll")] static extern uint GetRawInputData(IntPtr h, uint cmd, byte[] data, ref uint size, uint hsize);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint GetRawInputDeviceInfo(IntPtr dev, uint cmd, StringBuilder data, ref uint size);
+    [DllImport("user32.dll")] static extern int GetMessage(out MSG m, IntPtr h, uint a, uint b);
+    [DllImport("user32.dll")] static extern IntPtr DispatchMessage(ref MSG m);
+    [DllImport("user32.dll")] static extern bool GetCursorPos(out PT p);
+    [DllImport("user32.dll")] static extern bool GetCursorInfo(ref CI c);
+    [DllImport("user32.dll")] static extern bool GetClipCursor(out RC r);
+    [DllImport("user32.dll")] static extern int GetSystemMetrics(int i);
+    static System.Threading.Thread thread;
+    static readonly object gate = new object();
+    static readonly Dictionary<IntPtr, string> names = new Dictionary<IntPtr, string>();
+    static int stalls, bursts; static string lastDev = "";
+    static PT lastPos; static int stallStart, acc; static bool stallCounted;
+    static int lastRaw, burstStart, burstN; static bool burstCounted;
+    public static volatile bool Running;
+    public static bool Start() {
+        if (thread != null) return Running;
+        thread = new System.Threading.Thread(Loop); thread.IsBackground = true; thread.Start();
+        for (int i = 0; i < 30 && !Running; i++) System.Threading.Thread.Sleep(100);
+        return Running;
+    }
+    public static int[] Take() { lock (gate) { int[] r = new int[] { stalls, bursts }; stalls = 0; bursts = 0; return r; } }
+    public static string LastDevice() { lock (gate) { return lastDev; } }
+    static string Name(IntPtr dev) {
+        string n; if (names.TryGetValue(dev, out n)) return n;
+        uint size = 0; GetRawInputDeviceInfo(dev, 0x20000007, null, ref size);
+        StringBuilder sb = new StringBuilder((int)size + 1); GetRawInputDeviceInfo(dev, 0x20000007, sb, ref size);
+        n = sb.ToString(); names[dev] = n; return n;
+    }
+    static bool Free(PT p) {
+        CI c = new CI(); c.cb = Marshal.SizeOf(typeof(CI));
+        if (GetCursorInfo(ref c) && (c.flags & 1) == 0) return false;               // hidden
+        int vx = GetSystemMetrics(76), vy = GetSystemMetrics(77), vw = GetSystemMetrics(78), vh = GetSystemMetrics(79);
+        RC r; if (GetClipCursor(out r) && (r.R - r.L < vw || r.B - r.T < vh)) return false;   // confined
+        if (p.X <= vx || p.Y <= vy || p.X >= vx + vw - 1 || p.Y >= vy + vh - 1) return false;  // against an edge
+        return true;
+    }
+    static void Loop() {
+        IntPtr wnd = CreateWindowEx(0, "STATIC", "PotatoGuardTouch", 0, 0, 0, 0, 0, new IntPtr(-3), IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+        RID[] r = new RID[1]; r[0].Page = 1; r[0].Usage = 2; r[0].Flags = 0x100; r[0].Target = wnd;   // mice, even in the background
+        Running = wnd != IntPtr.Zero && RegisterRawInputDevices(r, 1, (uint)Marshal.SizeOf(typeof(RID)));
+        if (!Running) return;
+        GetCursorPos(out lastPos);
+        uint hs = (uint)(IntPtr.Size == 8 ? 24 : 16);
+        MSG m;
+        while (GetMessage(out m, IntPtr.Zero, 0, 0) > 0) {
+            if (m.msg == 0xFF) {
+                try {
+                    uint sz = 0; GetRawInputData(m.l, 0x10000003, null, ref sz, hs);
+                    byte[] b = new byte[sz];
+                    if (sz >= hs + 20 && GetRawInputData(m.l, 0x10000003, b, ref sz, hs) == sz && BitConverter.ToInt32(b, 0) == 0) {
+                        IntPtr dev = IntPtr.Size == 8 ? new IntPtr(BitConverter.ToInt64(b, 8)) : new IntPtr(BitConverter.ToInt32(b, 8));
+                        int flags = BitConverter.ToUInt16(b, (int)hs);
+                        int d = Math.Abs(BitConverter.ToInt32(b, (int)hs + 12)) + Math.Abs(BitConverter.ToInt32(b, (int)hs + 16));
+                        if ((flags & 1) == 0 && d > 0) See(dev, d, Environment.TickCount);   // relative moves only
+                    }
+                } catch { }
+            }
+            DispatchMessage(ref m);
+        }
+    }
+    static void See(IntPtr dev, int d, int now) {
+        // burst: silence, then many reports at once
+        if (now - lastRaw >= 500) { burstStart = now; burstN = 1; burstCounted = false; }
+        else if (now - burstStart <= 50) {
+            burstN++;
+            if (burstN >= 12 && !burstCounted) { burstCounted = true; lock (gate) { bursts++; lastDev = Name(dev); } }
+        }
+        lastRaw = now;
+        // stall: moving, pointer still
+        PT p; GetCursorPos(out p);
+        if (p.X != lastPos.X || p.Y != lastPos.Y) { lastPos = p; acc = 0; stallCounted = false; return; }
+        if (acc == 0) stallStart = now;
+        acc += d;
+        if (!stallCounted && now - stallStart >= 1500 && acc >= 60 && Free(p)) {
+            stallCounted = true; lock (gate) { stalls++; lastDev = Name(dev); }
+        }
+    }
+}
 '@
 Add-Type -TypeDefinition $pcgSource -ReferencedAssemblies 'System.dll'
 Add-Type -AssemblyName System.Windows.Forms
@@ -467,6 +556,11 @@ $script:ptrLagRun = 0
 # busy .NET process (GC pauses, long ticks, self-trim) made the pointer lag.
 if ((Test-Path (Join-Path $dir 'pointer-watch')) -and -not (Test-Path (Join-Path $dir 'no-pointer-watch'))) {
     try { Add-Type -TypeDefinition $pointerSource; $script:ptrWatch = [PointerWatch]::Start() } catch {}
+}
+
+# FR-57: start the raw-input touchpad watch (no hook; off with no-touchpad-revive).
+if (-not $Rescue -and -not (Test-Path (Join-Path $dir 'no-touchpad-revive'))) {
+    try { $script:touchWatch = [TouchWatch]::Start() } catch { $script:touchWatch = $false }
 }
 
 function Write-Log($text) {
@@ -904,6 +998,75 @@ function Get-ShortageVerdict($passes, $now, $since) {
 # (0..1). Pure, for the tests.
 function Test-KeptYields($share, $cpu, $isFront) {
     return (-not $isFront) -and ($cpu -ge 85) -and ($share -ge 0.5)
+}
+
+# FR-57: touchpad revive. Pure rules first, for the tests.
+# "\\?\HID#MSFT0001&Col02#5&3567a8c5&0&0001#{guid}" -> "HID\MSFT0001&COL02\5&3567A8C5&0&0001"
+function ConvertFrom-RawDeviceName($name) {
+    if (-not $name) { return '' }
+    $n = $name -replace '^\\\\\?\\', '' -replace '#\{[^}]*\}$', ''
+    return ($n -replace '#', '\').ToUpperInvariant()
+}
+# $events: @{ at; kind = 'stall' | 'burst' }; $restarts: times of earlier restarts.
+function Test-TouchpadRestart($events, $restarts, $now) {
+    $recent = @($events | Where-Object { ($now - $_.at).TotalSeconds -le 60 })
+    $s = @($recent | Where-Object { $_.kind -eq 'stall' }).Count
+    $b = @($recent | Where-Object { $_.kind -eq 'burst' }).Count
+    if ($s -lt 2 -and $b -lt 3) { return 'none' }
+    if (@($restarts | Where-Object { ($now - $_).TotalMinutes -lt 10 }).Count) { return 'wait' }
+    if (@($restarts | Where-Object { ($now - $_).TotalMinutes -lt 60 }).Count -ge 3) { return 'give-up' }
+    return 'restart'
+}
+$script:tpEvents = New-Object System.Collections.Generic.List[object]
+$script:tpRestarts = New-Object System.Collections.Generic.List[datetime]
+$script:tpDev = $null; $script:tpNoticeAt = [datetime]::MinValue; $script:tpNoAdminSaid = $false
+function Find-Touchpad {
+    if ($script:tpDev) { return $script:tpDev }
+    $tp = Get-PnpDevice -PresentOnly -Class HIDClass -ErrorAction SilentlyContinue | Where-Object { $_.FriendlyName -match 'touch ?pad' } | Select-Object -First 1
+    if (-not $tp) { return $null }
+    $par = (Get-PnpDeviceProperty -InstanceId $tp.InstanceId -KeyName DEVPKEY_Device_Parent -ErrorAction SilentlyContinue).Data
+    $script:tpDev = @{ id = $tp.InstanceId.ToUpperInvariant(); parent = $par }
+    return $script:tpDev
+}
+function Restart-Touchpad($tp) {
+    $isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+    if (-not $isAdmin) {
+        if (-not $script:tpNoAdminSaid) { $script:tpNoAdminSaid = $true; Write-Log 'touchpad froze, but restarting it needs administrator rights this guardian does not have' }
+        return $false
+    }
+    $target = if ($tp.parent) { $tp.parent } else { $tp.id }
+    $out = & pnputil.exe /restart-device "$target" 2>&1 | Out-String
+    $ok = ($LASTEXITCODE -eq 0)
+    if (-not $ok) {
+        try { Disable-PnpDevice -InstanceId $target -Confirm:$false -ErrorAction Stop; Start-Sleep -Milliseconds 500; Enable-PnpDevice -InstanceId $target -Confirm:$false -ErrorAction Stop; $ok = $true } catch {}
+    }
+    return $ok
+}
+function Step-Touchpad($now) {
+    $t = [TouchWatch]::Take()
+    if ($t[0] -eq 0 -and $t[1] -eq 0 -and $script:tpEvents.Count -eq 0) { return }
+    $tp = Find-Touchpad
+    $fromTp = $tp -and ((ConvertFrom-RawDeviceName ([TouchWatch]::LastDevice())) -eq $tp.id)
+    if ($fromTp) {
+        for ($i = 0; $i -lt $t[0]; $i++) { $script:tpEvents.Add(@{ at = $now; kind = 'stall' }) }
+        for ($i = 0; $i -lt $t[1]; $i++) { $script:tpEvents.Add(@{ at = $now; kind = 'burst' }) }
+        if ($t[0] -or $t[1]) { Write-Log "touchpad: $($t[0]) stalls, $($t[1]) bursts (FR-57)" }
+    }
+    while ($script:tpEvents.Count -gt 0 -and ($now - $script:tpEvents[0].at).TotalSeconds -gt 60) { $script:tpEvents.RemoveAt(0) }
+    $v = Test-TouchpadRestart $script:tpEvents $script:tpRestarts $now
+    if ($v -eq 'restart') {
+        $ok = Restart-Touchpad $tp
+        if ($ok) {
+            $script:tpRestarts.Add($now); $script:tpEvents.Clear()
+            Write-Log "touchpad froze (pointer stuck while touch works): restarted $($tp.parent)"
+            Write-Journal 'touchpad' "restarted $($tp.parent) after stalls/bursts"
+        }
+    } elseif ($v -eq 'give-up' -and ($now - $script:tpNoticeAt).TotalHours -ge 6) {
+        $script:tpNoticeAt = $now
+        Show-Notice 'The touchpad keeps freezing' 'PotatoGuard restarted it 3 times this hour. Update the touchpad driver from your PC maker, or clean and dry the touchpad.'
+        Write-Journal 'touchpad' 'still freezing after 3 restarts in an hour: user told'
+    }
+    while ($script:tpRestarts.Count -gt 0 -and ($now - $script:tpRestarts[0]).TotalMinutes -gt 60) { $script:tpRestarts.RemoveAt(0) }
 }
 
 # Pressure classes (FR-3). One function instead of three inline tests, so the
@@ -2965,6 +3128,7 @@ while ($true) {
         }
         # FR-43: the pointer's own measured wait. First lag: lift efficiency
         # mode and core limits. Still lagging next tick: lift every limit.
+        if ($script:touchWatch) { try { Step-Touchpad $now } catch {} }    # FR-57
         $pv = 'none'
         if ($script:ptrWatch) {
             $pw = [PointerWatch]::Take()

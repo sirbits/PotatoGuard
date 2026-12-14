@@ -20,6 +20,11 @@
   hook that measured pointer lag sat in the path of every move, inside a busy
   PowerShell process. It is now off unless a `pointer-watch` file is present
   (FR-43, BL-11).
+- **Touchpad revive.** When the touchpad keeps sending but the pointer stays
+  put, or holds movement back and delivers it in one jump, PotatoGuard restarts
+  the touchpad device, at most three times an hour, and then tells you if it
+  still freezes. It watches through raw input, which is never in the pointer's
+  path (FR-57).
 - **Upgrades really replace the running copy.** The guardian runs elevated, so
   a normal installer could not stop it and took the old copy's heartbeat for
   the new one. The installer now asks it to hand over, checks the version that

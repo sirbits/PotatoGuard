@@ -664,6 +664,30 @@ over 20 minutes and the pointer lagged throughout.
 the background yields; in front it does not; at 70% processor it does not;
 0.3 of the processor does not.
 
+### FR-57 - Touchpad revive
+A touchpad whose driver gets stuck makes the pointer hang in one place and then
+jump, while the touch screen and the rest of the PC work normally. Restarting
+the touchpad device cured it on 2026-12-14. The guardian watches for this
+without standing in the pointer's path: it reads the pointing devices' raw
+input (a copy Windows posts on the side, not a hook) on a thread of its own and
+compares it with where the pointer is. Two signs count:
+- **stall:** the touchpad keeps sending movement for 1.5 s or more while the
+  pointer does not move (not counted while the pointer is hidden, confined to
+  part of the screen, or against a screen edge);
+- **burst:** after 0.5 s or more of silence, 12 or more movement reports arrive
+  within 50 ms: movement the touchpad held back and then delivered at once.
+Two stalls, or three bursts, within a minute from the touchpad (not an external
+mouse) restart the touchpad device (its I2C or USB parent) with `pnputil
+/restart-device`. At most once per 10 minutes and three times an hour; if it
+still freezes after that, the user is told once per 6 hours that the touchpad
+keeps freezing and to update its driver or clean and dry the pad. Every restart
+is journalled as `touchpad`. A guardian without administrator rights cannot
+restart a device: it says so once. A file named `no-touchpad-revive` beside the
+log turns this off.
+**Acceptance:** `Test-TouchpadRestart` and `ConvertFrom-RawDeviceName` under
+test: two stalls in a minute restart; one does not; three bursts restart; a
+restart 5 minutes ago means wait; three restarts in the hour means give up.
+
 ## 6. Safety requirements
 
 - **SR-1** Never terminate a user application, except the shell per FR-10 and a
@@ -748,6 +772,7 @@ the background yields; in front it does not; at 70% processor it does not;
 | FR-41 | `Clean-Temp`, `Test-TempDeletable`, temp block in main loop, `temp-clean.txt` |
 | FR-43 | `PointerWatch` (hook thread), `Get-PointerVerdict`, pointer block and sleep break in main loop, `no-pointer-watch` |
 | FR-44..49 | learning block (`Load-Brain`, `Update-Brain`, `Apply-Brain`, `Fade-Brain`, `Save-Brain`, `Get-BrainSummary`, `Test-Gentle`), `brain.json`, `learned.txt` |
+| FR-57 | `TouchWatch` (raw input thread), `Test-TouchpadRestart`, `ConvertFrom-RawDeviceName`, `Restart-Touchpad` |
 | FR-56 | `Test-KeptYields`, `Step-KeptYield`, `$script:keptLow` |
 | FR-55 | `Test-GuardianBeat`, `Stop-Guardian`, `stop.request`, `running.txt` |
 | FR-53..54 | `Test-TookBack`, `Get-ShortageVerdict`, `$script:shortage` |
@@ -808,6 +833,6 @@ a changelog entry. Current: **1.9.1**.
 Done in 1.8.0: BL-1 (FR-31 automatic updates), BL-2 (FR-44), BL-3 (FR-45),
 BL-4 (FR-46), BL-5 (FR-47), BL-6 (FR-48), BL-7 (FR-49).
 
-Done in 1.9.1: BL-8 (FR-53, FR-54), BL-9 (FR-55), BL-10 (FR-56), BL-11 (FR-43 hook off by default). Found on a real 8 GB PC on 2026-12-14:
+Done in 1.9.1: BL-8 (FR-53, FR-54), BL-9 (FR-55), BL-10 (FR-56), BL-11 (FR-43 hook off by default), BL-12 (FR-57). Found on a real 8 GB PC on 2026-12-14:
 an hour at critical, 12.8 GB "released" 40 MB at a time and taken straight
 back, pointer lagging throughout. Nothing is open.
