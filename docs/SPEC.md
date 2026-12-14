@@ -1,6 +1,6 @@
 # PotatoGuard - Specification
 
-**Version:** 1.9.0
+**Version:** 1.9.1
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -589,6 +589,66 @@ names only the program held back just before the lag.
 A `brain.json` that cannot be read is moved to `brain.json.bad`, logged, and
 learning starts again from nothing.
 
+### FR-53 - No release that only comes back
+A program that takes back most of what was released from it is in use, however
+small the amount: regaining at least 75% of the release (and at least 16 MB)
+by the next look counts as taking it back, as does regaining 150 MB. Releasing
+it again would only make it read the same pages back from the disk, which is
+the stall the guardian exists to prevent.
+**Acceptance:** `Test-TookBack` under test: 40 MB released and 35 MB regained
+is taken back; 40 MB released and 10 MB regained is not; 150 MB regrowth always is.
+
+### FR-54 - A real shortage is named, not churned
+When memory has been critical or emergency for 3 minutes and the releases in
+that time have not raised free memory by at least a quarter of what they
+released (and 150 MB), the programs simply need more memory than the PC has.
+The guardian then knows that its release is futile and, until free memory has
+been above the critical floor for 2 minutes:
+- releases only from programs that are doing nothing, at a quarter of the pace;
+- the rescue ladder releases nothing while the user is present;
+- closes idle helpers at once (FR-30) and keeps background memory priority low;
+- tells the user once per 15 minutes, in plain words, that the PC needs more
+  memory than it has and which program to close, biggest first, with how many
+  MB that would give back;
+- journals `shortage` once when it starts, with the programs that hold most.
+No program is closed automatically (SR-1).
+**Acceptance:** `Get-ShortageVerdict` under test: 3 minutes of 40 MB releases
+with no gain is a shortage; releases that raise free memory are not; under
+3 minutes is not.
+
+### FR-55 - Clean hand-over on upgrade
+The live guardian runs elevated, so a normal installer can neither read its
+command line nor stop it. The hand-over therefore does not depend on either:
+- the guardian writes `running.txt` (its process id and version) when it starts,
+  and leaves at its next tick, tray icon removed, when `stop.request` is newer
+  than its own start;
+- the installer and the uninstaller write `stop.request` and wait up to 20 s
+  for the single-instance lock to be free; a guardian older than 1.9.1, which
+  does not read the request, is then stopped by an elevated step (one Windows
+  consent prompt);
+- the installer counts the new version as started only when the heartbeat is
+  fresh **and** `running.txt` names the new version, so the old guardian's
+  heartbeat can never pass for the new one.
+**Acceptance:** `Test-GuardianBeat` under test: a fresh heartbeat with the old
+version in `running.txt` is not the new version; with the new version it is.
+Found on 2026-12-14: a normal-rights upgrade to 1.9.1 reported success while
+1.9.0 kept running.
+
+### FR-56 - Your list never outranks the pointer
+A program on the user's protected list (FR-28) is still never trimmed, put in
+efficiency mode, kept off a core or throttled. But when it is in the
+background, holds half the processor or more for two looks 5 s apart, and the
+processor is at 85% or more, it is lowered to BelowNormal so the pointer and
+the program in front go first. It keeps every idle cycle, so a long build or
+test run still finishes. Its priority is restored as soon as it comes to the
+front, falls below a quarter of the processor, or the processor falls to 60%.
+The system never-touch list (FR-42) is never lowered.
+Found on 2026-12-14: a protected `python` test run held 73% of a 4-core PC for
+over 20 minutes and the pointer lagged throughout.
+**Acceptance:** `Test-KeptYields` under test: 0.73 of the processor at 90% in
+the background yields; in front it does not; at 70% processor it does not;
+0.3 of the processor does not.
+
 ## 6. Safety requirements
 
 - **SR-1** Never terminate a user application, except the shell per FR-10 and a
@@ -673,6 +733,9 @@ learning starts again from nothing.
 | FR-41 | `Clean-Temp`, `Test-TempDeletable`, temp block in main loop, `temp-clean.txt` |
 | FR-43 | `PointerWatch` (hook thread), `Get-PointerVerdict`, pointer block and sleep break in main loop, `no-pointer-watch` |
 | FR-44..49 | learning block (`Load-Brain`, `Update-Brain`, `Apply-Brain`, `Fade-Brain`, `Save-Brain`, `Get-BrainSummary`, `Test-Gentle`), `brain.json`, `learned.txt` |
+| FR-56 | `Test-KeptYields`, `Step-KeptYield`, `$script:keptLow` |
+| FR-55 | `Test-GuardianBeat`, `Stop-Guardian`, `stop.request`, `running.txt` |
+| FR-53..54 | `Test-TookBack`, `Get-ShortageVerdict`, `$script:shortage` |
 | FR-50..52 | `Get-LagFeatures`, `Get-LagProbability`, `Step-Model`, `Test-ModelWarns`, `Get-LikelyCause`, `$script:heldAt`, `Load-Brain` recovery |
 | FR-42 | `$never` pointer path, `Test-PointerSafe`, `Test-PointerAtRisk`, `Rescue-Pointer`, pointer block in main loop |
 | FR-12 | `param(-Rescue)`, `Invoke-Rescue`, `rescue.vbs` |
@@ -723,9 +786,13 @@ The setup package is flat: every file is unpacked side by side.
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **1.9.0**.
+a changelog entry. Current: **1.9.1**.
 
 ## 11. Backlog
 
 Done in 1.8.0: BL-1 (FR-31 automatic updates), BL-2 (FR-44), BL-3 (FR-45),
-BL-4 (FR-46), BL-5 (FR-47), BL-6 (FR-48), BL-7 (FR-49). Nothing is open.
+BL-4 (FR-46), BL-5 (FR-47), BL-6 (FR-48), BL-7 (FR-49).
+
+Done in 1.9.1: BL-8 (FR-53, FR-54), BL-9 (FR-55), BL-10 (FR-56). Found on a real 8 GB PC on 2026-12-14:
+an hour at critical, 12.8 GB "released" 40 MB at a time and taken straight
+back, pointer lagging throughout. Nothing is open.

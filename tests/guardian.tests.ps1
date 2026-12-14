@@ -279,6 +279,12 @@ try {
     Check 'a stale heartbeat is not a running guardian' (-not (Test-GuardianBeat $beat (Get-Date).AddMinutes(-1) 1))
     Set-Content -Path $beat -Value (Get-Date).AddMinutes(1).ToString('o')
     Check 'a fresh heartbeat is a running guardian' (Test-GuardianBeat $beat (Get-Date).AddMinutes(-1) 2)
+    $runTxt = Join-Path (Split-Path $beat -Parent) 'running.txt'
+    Set-Content -Path $runTxt -Value '4242 1.9.0'
+    Check 'FR-55: the old version still beating is not the new version' (-not (Test-GuardianBeat $beat (Get-Date).AddMinutes(-1) 1 '1.9.1'))
+    Set-Content -Path $runTxt -Value '4343 1.9.1'
+    Check 'FR-55: a fresh beat from the new version is the new version' (Test-GuardianBeat $beat (Get-Date).AddMinutes(-1) 2 '1.9.1')
+    Remove-Item -LiteralPath $runTxt -Force
 } finally { Remove-Item -LiteralPath $beatDir -Recurse -Force -ErrorAction SilentlyContinue }
 
 $rollDir = Join-Path ([IO.Path]::GetTempPath()) ('pgroll-' + [guid]::NewGuid().ToString('N'))
@@ -308,6 +314,31 @@ $aText = [IO.File]::ReadAllText((Join-Path $root 'src\guardian-admin.ps1'))
 Check 'the administrator undo starts the services that were running before' `
     ($aText.Contains('running.ContainsKey') -and $aText.Contains('Start-Service -Name $n'))
 Check 'the guardian records the Bluetooth change, so uninstall can undo it' ($gText.Contains('bt-off.txt'))
+
+# ---- FR-56: the user's list never outranks the pointer (BL-10)
+. ([scriptblock]::Create((Get-FunctionsText $guardian @('Test-KeptYields'))))
+Check 'FR-56: a protected program at 73% in the background yields at 90%' (Test-KeptYields 0.73 90 $false)
+Check 'FR-56: in front it does not yield' (-not (Test-KeptYields 0.73 90 $true))
+Check 'FR-56: at 70% processor it does not yield' (-not (Test-KeptYields 0.73 70 $false))
+Check 'FR-56: a third of the processor does not yield' (-not (Test-KeptYields 0.3 95 $false))
+Check 'FR-56: lowered only to BelowNormal, never Idle' ($gText.Contains("`$p.PriorityClass = 'BelowNormal'") -and -not $gText.Contains("PriorityClass = 'Idle'"))
+
+# ---- FR-53 / FR-54: no futile release (BL-8)
+. ([scriptblock]::Create((Get-FunctionsText $guardian @('Test-TookBack', 'Get-ShortageVerdict'))))
+Check 'FR-53: 40 MB released and 35 MB regained is taken back' (Test-TookBack 40 35)
+Check 'FR-53: 40 MB released and 10 MB regained is not taken back' (-not (Test-TookBack 40 10))
+Check 'FR-53: a few MB of noise is not taken back' (-not (Test-TookBack 10 9))
+Check 'FR-53: 150 MB of regrowth always is' (Test-TookBack 0 150)
+$t0 = Get-Date '2026-12-14T12:00:00'
+$flat = @(0..19 | ForEach-Object { @{ at = $t0.AddSeconds($_ * 9); freed = 40; avail = 260 + ($_ % 3) * 10 } })
+Check 'FR-54: 3 minutes of 40 MB releases with no gain is a shortage' (Get-ShortageVerdict $flat $t0.AddSeconds(180) $t0)
+$rise = @(0..19 | ForEach-Object { @{ at = $t0.AddSeconds($_ * 9); freed = 40; avail = 260 + $_ * 30 } })
+Check 'FR-54: releases that raise free memory are not a shortage' (-not (Get-ShortageVerdict $rise $t0.AddSeconds(180) $t0))
+Check 'FR-54: under 3 minutes is not a shortage' (-not (Get-ShortageVerdict $flat $t0.AddSeconds(170) $t0.AddSeconds(10)))
+Check 'FR-54: no pressure, no shortage' (-not (Get-ShortageVerdict $flat $t0.AddSeconds(180) $null))
+Check 'FR-55: the guardian leaves on a stop request newer than its start' ($gText.Contains("(Get-Item `$stopFile).LastWriteTime -gt `$script:startedAt"))
+Check 'FR-55: the guardian writes running.txt with its version' ($gText.Contains('"$PID $VERSION"'))
+Check 'FR-54: the rescue ladder releases nothing in a shortage while you are present' ($gText.Contains('$script:shortage -and -not $plan.deep'))
 
 Write-Host ''
 if ($script:failed -gt 0) {

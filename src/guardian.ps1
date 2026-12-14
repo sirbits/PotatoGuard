@@ -1,4 +1,4 @@
-# PotatoGuard 1.9.0 - self-healing, maximum-aggression mode.
+# PotatoGuard 1.9.1 - self-healing, maximum-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -98,7 +98,7 @@
 
 param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then exit
 
-$VERSION = '1.9.0'
+$VERSION = '1.9.1'
 # When releases are signed, put the signing certificate's thumbprint here and a
 # setup that is not signed by it is refused (FR-33). See tools\make-installer.ps1
 # -CertThumbprint. Empty: releases are not signed, and the published size and
@@ -129,6 +129,12 @@ if ($Rescue) {
     $created = $false
     $mutex = New-Object System.Threading.Mutex($true, 'PCGuardianSingleInstance', [ref]$created)
     if (-not $created) { exit }
+    # FR-55: say who is running, so an installer without our rights can tell
+    # the new version from the old one, and clear any stale stop request.
+    $script:startedAt = Get-Date
+    $stopFile = Join-Path $dir 'stop.request'
+    try { Set-Content -Path (Join-Path $dir 'running.txt') -Value "$PID $VERSION" -Encoding ascii } catch {}
+    try { Remove-Item -LiteralPath $stopFile -Force -ErrorAction SilentlyContinue } catch {}
 }
 
 # The guardian must never be the reason the PC feels slow.
@@ -869,6 +875,35 @@ function Get-SkipMinutes($n) {
     return [int][Math]::Min(120, 10 * [Math]::Pow(2, $n - 1))
 }
 
+# FR-53: did a program take back what was released from it? Regaining most
+# of a release, however small, means it is in use: releasing it again only
+# makes it read the same pages back from the disk. Pure, for the tests.
+function Test-TookBack($freedMB, $regainMB) {
+    if ($regainMB -ge 150) { return $true }
+    return ($regainMB -ge 16) -and ($regainMB -ge 0.75 * [double]$freedMB)
+}
+
+# FR-54: is the release futile? $passes holds @{ at; freed; avail } for each
+# release pass while memory was critical. Three minutes of releases that did
+# not raise free memory by a quarter of what they released (and 150 MB) mean
+# the programs need more than this PC has: releasing more is only churn.
+function Get-ShortageVerdict($passes, $now, $since) {
+    if ($null -eq $since -or ($now - $since).TotalSeconds -lt 180) { return $false }
+    $win = @($passes | Where-Object { ($now - $_.at).TotalSeconds -le 180 })
+    if ($win.Count -lt 4) { return $false }
+    $freed = 0; foreach ($w in $win) { $freed += [int]$w.freed }
+    if ($freed -lt 50) { return $false }
+    $gain = [int]$win[-1].avail - [int]$win[0].avail
+    return $gain -lt [Math]::Max(150, $freed * 0.25)
+}
+
+# FR-56: a program on the user's list yields to the pointer when it hogs the
+# processor from the background. $share is its part of the whole processor
+# (0..1). Pure, for the tests.
+function Test-KeptYields($share, $cpu, $isFront) {
+    return (-not $isFront) -and ($cpu -ge 85) -and ($share -ge 0.5)
+}
+
 # Pressure classes (FR-3). One function instead of three inline tests, so the
 # exact rule can be read on its own and checked by the tests. $floors carries
 # the MB and percentage limits, which are scaled to this PC's RAM at load.
@@ -986,7 +1021,7 @@ function Trim-Background($procs, $floorMB, $deep = $false, $cooldown = $TRIM_COO
         # in use in the background; leave the whole program alone for a while.
         if ($lastTrimmed.ContainsKey($p.Id)) {
             $rec = $lastTrimmed[$p.Id]
-            if (($p.WorkingSet64 - $rec.ws) -gt 150MB) {
+            if (Test-TookBack ([int]$rec.freed) ([int](($p.WorkingSet64 - $rec.ws) / 1MB))) {   # FR-53
                 # Adaptive backoff: every repeat doubles how long it is left
                 # alone (10 min, 20, 40 ... capped at 2 h), and Roll-Day
                 # forgives one step a day, so the learning follows the PC
@@ -1016,7 +1051,7 @@ function Trim-Background($procs, $floorMB, $deep = $false, $cooldown = $TRIM_COO
         try {
             if ([PCG]::EmptyWorkingSet($p.Handle)) {
                 $p.Refresh()
-                $lastTrimmed[$p.Id] = @{ ws = $p.WorkingSet64; at = $now }
+                $lastTrimmed[$p.Id] = @{ ws = $p.WorkingSet64; at = $now; freed = [int](($before - $p.WorkingSet64) / 1MB) }
                 $freed += [Math]::Max(0, $before - $p.WorkingSet64); $count++
             }
         } catch {}
@@ -1524,6 +1559,53 @@ $affSet = @{}        # pid -> the cores it was allowed before
 $script:bgMask = [long]0
 $coreCount = [Environment]::ProcessorCount
 if ($coreCount -ge 3 -and $coreCount -le 32) { $script:bgMask = (([long]1 -shl $coreCount) - 1) -band (-bnot [long]1) }
+
+# FR-56: lower (BelowNormal only) a protected program that holds half the
+# processor from the background while the PC is saturated; restore it at once
+# when it comes to the front, calms down, or the PC has room again.
+$script:keptLow = @{}      # pid -> @{ name; prio } lowered under FR-56
+$script:keptCpu = @{}      # pid -> @{ sec; at; hits }
+$script:keptAt = [datetime]::MinValue
+function Step-KeptYield($procs, $cpu, $now) {
+    if (-not $script:userKeep -or ($now - $script:keptAt).TotalSeconds -lt 5) { return }
+    if ($cpu -lt 85 -and $script:keptLow.Count -eq 0) { $script:keptCpu.Clear(); return }
+    $script:keptAt = $now
+    $frontId = (Front-Name $procs)[0]
+    $neverSet = @{}; foreach ($n in $never) { $neverSet[$n] = $true }
+    foreach ($p in $procs.Values) {
+        if (-not $p.Name -or $neverSet.ContainsKey($p.Name) -or -not ($script:userKeep -contains $p.Name)) { continue }
+        $sec = 0.0; try { $sec = $p.TotalProcessorTime.TotalSeconds } catch { continue }
+        $old = $script:keptCpu[$p.Id]
+        $script:keptCpu[$p.Id] = @{ sec = $sec; at = $now; hits = $(if ($old) { $old.hits } else { 0 }) }
+        if (-not $old) { continue }
+        $dt = ($now - $old.at).TotalSeconds; if ($dt -le 0) { continue }
+        $share = ($sec - $old.sec) / $dt / $coreCount
+        $isFront = ($p.Id -eq $frontId)
+        if ($script:keptLow.ContainsKey($p.Id)) {
+            if ($isFront -or $share -lt 0.25 -or $cpu -le 60) {
+                try { $p.PriorityClass = $script:keptLow[$p.Id].prio } catch {}
+                $script:keptLow.Remove($p.Id)
+                Write-Log "$($p.Name) priority restored (FR-56)"
+            }
+            continue
+        }
+        if (Test-KeptYields $share $cpu $isFront) {
+            $script:keptCpu[$p.Id].hits = $old.hits + 1
+            if ($script:keptCpu[$p.Id].hits -lt 2) { continue }
+            try {
+                $prio = $p.PriorityClass
+                if ($prio -in 'Normal', 'AboveNormal', 'High') {
+                    $p.PriorityClass = 'BelowNormal'
+                    $script:keptLow[$p.Id] = @{ name = $p.Name; prio = $prio }
+                    Write-Log ("$($p.Name) ($($p.Id)) is on your list but held {0}% of the processor in the background: lowered to BelowNormal so the pointer answers (FR-56)" -f [int](100 * $share))
+                    Write-Journal 'kept-yield' ("$($p.Name) {0}% of the processor at $cpu%" -f [int](100 * $share))
+                }
+            } catch {}
+        } else { $script:keptCpu[$p.Id].hits = 0 }
+    }
+    foreach ($id in @($script:keptLow.Keys)) { if (-not $procs.ContainsKey($id)) { $script:keptLow.Remove($id) } }
+    foreach ($id in @($script:keptCpu.Keys)) { if (-not $procs.ContainsKey($id)) { $script:keptCpu.Remove($id) } }
+}
 
 function Limit-Cores($p) {
     if (-not $script:bgMask -or $affSet.ContainsKey($p.Id)) { return $false }
@@ -2374,6 +2456,8 @@ function Invoke-RescueLevel($level, $procs, $now, $avail, $commit, $reason, $mem
     # waits. A hard emergency still acts: memory fails faster than a disk clears.
     $r = @(0, 0, '')
     $plan = Get-RescuePlan $level $memShort ([PCG]::IdleSeconds())
+    # FR-54: in a real shortage a release while you work is only churn.
+    if ($plan.trim -and $script:shortage -and -not $plan.deep) { $plan.trim = $false }
     if ($plan.trim -and ($level -ge 3 -or -not $script:ioStorm)) { $r = Trim-Background $procs $floor $plan.deep $cool }
     $freed += $r[1]
     if ($level -ge 2) {
@@ -2484,6 +2568,11 @@ $lastSlow = [datetime]::MinValue
 $script:lastRescue = [datetime]::MinValue
 $script:dryPasses = 0        # release passes in a row that freed nothing
 $script:emergencySince = Get-Date
+$script:pressureSince = $null    # FR-54: when memory became critical (null: it is not)
+$script:roomSince = Get-Date     # when free memory last rose above the critical floor
+$script:passes = New-Object System.Collections.Generic.List[object]
+$script:shortage = $false
+$script:lastShortNotice = [datetime]::MinValue
 $script:stalls = New-Object System.Collections.Generic.List[object]
 $idleDone = $false
 $script:slowFront = 0        # ticks in a row the window in front did not answer in time
@@ -2566,6 +2655,14 @@ while ($true) {
         $cpu = [PCG]::Cpu()
         $now = Get-Date
         $script:lastFree = $avail; $script:lastCommit = $commit
+
+        # FR-55: an installer asked this copy to hand over.
+        if ((Test-Path $stopFile) -and (Get-Item $stopFile).LastWriteTime -gt $script:startedAt) {
+            Remove-Item -LiteralPath $stopFile -Force -ErrorAction SilentlyContinue
+            Write-Log 'stop requested by the installer: handing over to the new version'
+            try { $script:tray.Visible = $false; $script:tray.Dispose() } catch {}
+            exit 0
+        }
 
         # Tray "Update now": download, verify and run the setup, then stand
         # aside. The installer stops this process and starts the task again, so
@@ -2929,6 +3026,38 @@ while ($true) {
         # every 20 s only churns the disk, which makes programs answer slowly and
         # looks exactly like the freeze this program exists to prevent.
         $gap = $gap * (1 + [Math]::Min($script:dryPasses, 4))
+
+        # FR-54: know when the cure has stopped working.
+        if ($critical -or $emergency) {
+            if ($null -eq $script:pressureSince) { $script:pressureSince = $now }
+            $script:roomSince = $null
+        } else {
+            $script:pressureSince = $null
+            if ($null -eq $script:roomSince) { $script:roomSince = $now }
+            if ($script:shortage -and ($now - $script:roomSince).TotalSeconds -ge 120) {
+                $script:shortage = $false; $script:passes.Clear()
+                Write-Log 'memory shortage over: normal release again'
+            }
+        }
+        if (-not $script:shortage -and (Get-ShortageVerdict $script:passes $now $script:pressureSince)) {
+            $script:shortage = $true
+            $top = (Top-Users $procs | ForEach-Object { "$($_.Name) $($_.MB) MB" }) -join ', '
+            Write-Journal 'shortage' "programs need more memory than this PC has; releasing more would only churn the disk; top: $top"
+            Write-Log "memory shortage: releases are futile, holding back; top: $top"
+            $c = Close-IdleHelpers $procs
+            if ($c) { Write-Log ("closed helpers of programs not in use: " + ($c -join ', ')) }
+        }
+        if ($script:shortage) {
+            $gap = $gap * 4
+            if (($now - $script:lastShortNotice).TotalMinutes -ge 15) {
+                $script:lastShortNotice = $now
+                $front = (Front-Name $procs)[1]
+                $big = @(Top-Users $procs | Where-Object { $_.Name -ne $front } | Select-Object -First 2)
+                $what = ($big | ForEach-Object { "$($_.Name) (gives back about $($_.MB) MB)" }) -join ' or '
+                Show-Notice 'This PC needs more memory than it has' "Releasing more would only make it slower. To stop the lag, close $what, or close tabs and windows you are not using."
+                $lastWarn = $now
+            }
+        }
         if (($tight -or $heading -or $critical -or $emergency) -and ($now - $lastTrim).TotalSeconds -ge $gap -and
             (-not $script:ioStorm -or $emergency)) {
             $floor = if ($critical -or $emergency) { $FLOOR_CRIT } else { $FLOOR_TIGHT }
@@ -2938,7 +3067,11 @@ while ($true) {
             # then the release. While memory is only tight, only programs that are
             # doing nothing are emptied; a working one would read it all back.
             [void](Lower-MemPriority $procs ($critical -or $emergency))
-            $r = Trim-Background $procs $floor $false $cool 150 (-not ($critical -or $emergency))
+            $r = Trim-Background $procs $floor $false $cool 150 ($script:shortage -or -not ($critical -or $emergency))
+            if ($critical -or $emergency) {
+                $script:passes.Add(@{ at = $now; freed = $r[1]; avail = $avail })
+                while ($script:passes.Count -gt 0 -and ($now - $script:passes[0].at).TotalSeconds -gt 300) { $script:passes.RemoveAt(0) }
+            }
             $phaseMem = $swPh.ElapsedMilliseconds
             if ($r[1] -lt 8) { $script:dryPasses++ } else { $script:dryPasses = 0 }
             $stats.trims++; $stats.freedMB += $r[1]
@@ -3009,6 +3142,7 @@ while ($true) {
         }
         if ($cpu -ge $CPU_BOOST_AT -or $emergency) { Boost-Front $procs }
         elseif ($calmRuns -ge 4) { foreach ($id in @($script:frontBoost.Keys)) { Unboost-Front $id $procs } }
+        Step-KeptYield $procs $cpu $now
         $phaseCpu = $swPh.ElapsedMilliseconds
 
         # ---- frozen windows (the thing you would notice first)

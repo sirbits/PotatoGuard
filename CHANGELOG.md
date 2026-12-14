@@ -1,5 +1,26 @@
 # Changelog
 
+## 1.9.1 - 2026-12-14
+
+- **No more release that only comes back.** A program that takes back most of
+  what was released from it is now left alone, however small the amount. 1.9.0
+  only noticed this from 150 MB, so on a full 8 GB PC it released 40 MB from
+  Firefox every few seconds for an hour (12.8 GB in all), and every release was
+  read straight back from the disk. That churn made the pointer lag (FR-53).
+- **A real shortage is named, not churned.** When three minutes of releases do
+  not raise free memory, the programs need more than the PC has. PotatoGuard
+  then stops releasing from working programs, closes idle helpers, and tells
+  you once per 15 minutes which program to close and how much that gives back.
+  It still never closes one itself (FR-54).
+- **Your list never outranks the pointer.** A program on your protected list
+  is still never emptied or throttled, but when it holds half the processor
+  from the background while the PC is saturated, it steps to BelowNormal so
+  the pointer and the window in front go first (FR-56).
+- **Upgrades really replace the running copy.** The guardian runs elevated, so
+  a normal installer could not stop it and took the old copy's heartbeat for
+  the new one. The installer now asks it to hand over, checks the version that
+  answers, and stops an older copy with one consent prompt (FR-55).
+
 ## 1.9.0 - 2026-12-12
 
 - **Learns several times faster.** A lesson now needs 8 moments, not 20. A
