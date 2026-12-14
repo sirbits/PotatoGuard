@@ -37,13 +37,18 @@ function Src($name) {
 # Did the guardian that we just started report in? The heartbeat file holds an
 # ISO timestamp written by the live process, so this answers "is the new version
 # actually running" rather than "was a task registered" (FR-14, FR-33).
-function Test-GuardianBeat($beatFile, $since, $timeoutSeconds) {
+function Test-GuardianBeat($beatFile, $since, $timeoutSeconds, $version = '') {
+    # FR-55: with $version, the beat counts only when running.txt names that
+    # version, so the old guardian's heartbeat never passes for the new one.
+    $runFile = Join-Path (Split-Path $beatFile -Parent) 'running.txt'
     $deadline = (Get-Date).AddSeconds($timeoutSeconds)
     while ((Get-Date) -lt $deadline) {
         if (Test-Path $beatFile) {
             try {
                 $t = [datetime]::Parse((Get-Content $beatFile -Raw).Trim())
-                if ($t -gt $since) { return $true }
+                $isNew = (-not $version) -or ((Test-Path $runFile) -and
+                    ((Get-Content $runFile -Raw).Trim() -match (' ' + [regex]::Escape($version) + '$')))
+                if ($t -gt $since -and $isNew) { return $true }
             } catch {}
         }
         Start-Sleep -Seconds 1
@@ -52,6 +57,36 @@ function Test-GuardianBeat($beatFile, $since, $timeoutSeconds) {
 }
 
 # Put the files from the previous install back and report how many moved.
+# FR-55: stop the running guardian without needing its rights. It runs
+# elevated, so its command line is hidden from a normal installer and
+# Stop-Process is refused. The single-instance lock tells whether it runs; a
+# stop request makes 1.9.1 and later leave by themselves; an older copy is
+# stopped by one elevated step.
+function Test-GuardianRunning {
+    $m = $null
+    try {
+        if ([System.Threading.Mutex]::TryOpenExisting('PCGuardianSingleInstance', [ref]$m)) { $m.Dispose(); return $true }
+        return $false
+    } catch { return $true }    # it exists, owned by an elevated guardian
+}
+function Stop-Guardian($dir) {
+    if (-not (Test-GuardianRunning)) { return 'not running' }
+    try { Set-Content -Path (Join-Path $dir 'stop.request') -Value (Get-Date -Format o) -Encoding ascii } catch {}
+    $deadline = (Get-Date).AddSeconds(45)
+    while ((Get-Date) -lt $deadline) {
+        if (-not (Test-GuardianRunning)) { return 'handed over' }
+        Start-Sleep -Milliseconds 500
+    }
+    $kill = 'Get-CimInstance Win32_Process -Filter "Name=''powershell.exe''" | Where-Object { $_.CommandLine -match ''PCGuardian\\guardian\.ps1'' } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force }'
+    $enc = [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($kill))
+    try { & ([scriptblock]::Create($kill)) 2>$null } catch {}   # refused when it runs elevated
+    if (Test-GuardianRunning) {
+        try { Start-Process powershell.exe -Verb RunAs -Wait -WindowStyle Hidden -ArgumentList '-NoProfile', '-EncodedCommand', $enc } catch {}
+    }
+    Start-Sleep -Milliseconds 500
+    if (Test-GuardianRunning) { return 'still running' } else { return 'stopped' }
+}
+
 function Restore-Previous($dir, $prev, $files) {
     $back = 0
     foreach ($f in @($files)) {
@@ -112,10 +147,10 @@ try {
 }
 Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
 
-# stop a copy that is already running, so the new one takes over
-Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
-    Where-Object { $_.CommandLine -match 'PCGuardian\\guardian\.ps1' } |
-    ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+# stop a copy that is already running, so the new one takes over (FR-55)
+$newVersion = ''
+if ((Get-Content (Join-Path $dir 'guardian.ps1') -TotalCount 120 | Out-String) -match "\`$VERSION = '([^']+)'") { $newVersion = $Matches[1] }
+"   running guardian: $(Stop-Guardian $dir)"
 
 '>> [2/5] Registering the guardian at sign-in'
 $vbs      = Join-Path $dir 'start.vbs'
@@ -133,11 +168,23 @@ $settings = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoi
 # that needs administrator rights. If that cannot be registered (for example a
 # standard user), fall back to a normal per-user task so the guardian still runs.
 $runDesc = 'PotatoGuard: keeps this PC responsive. Log: %ProgramData%\PCGuardian\guardian.log'
-try {
-    $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Highest
-    Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force -Description $runDesc | Out-Null
-} catch {
-    Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $settings -Force -Description $runDesc | Out-Null
+# FR-55: a normal-rights upgrade must not downgrade an elevated registration.
+# Re-registering with RunLevel Highest needs administrator rights; the old
+# fallback silently swapped it for a limited task, and the guardian lost the
+# rights it needs. A task that is already elevated is kept as it is.
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+$existing = Get-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue
+if (-not $isAdmin -and $existing -and $existing.Principal.RunLevel -eq 'Highest') {
+    # The swap above disabled it; Register-ScheduledTask used to enable it again.
+    Enable-ScheduledTask -TaskName $task -ErrorAction SilentlyContinue | Out-Null
+    '   kept the elevated sign-in task'
+} else {
+    try {
+        $principal = New-ScheduledTaskPrincipal -UserId $me -LogonType Interactive -RunLevel Highest
+        Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $settings -Principal $principal -Force -Description $runDesc | Out-Null
+    } catch {
+        Register-ScheduledTask -TaskName $task -Action $action -Trigger $trigger -Settings $settings -Force -Description $runDesc | Out-Null
+    }
 }
 
 $beat = Join-Path $dir 'heartbeat.txt'
@@ -145,15 +192,13 @@ $startedAt = Get-Date
 Start-ScheduledTask -TaskName $task
 
 # The new version must prove it is alive: a registered task proves nothing.
-if (-not (Test-GuardianBeat $beat $startedAt 60)) {
+if (-not (Test-GuardianBeat $beat $startedAt 120 $newVersion)) {
     if (Test-Path $prev) {
         # Stop the attempt first: with MultipleInstances IgnoreNew a half-started
         # new process would keep the previous version from being started.
-        Get-CimInstance Win32_Process -Filter "Name='powershell.exe'" |
-            Where-Object { $_.CommandLine -match 'PCGuardian\\guardian\.ps1' } |
-            ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }
+        [void](Stop-Guardian $dir)
         $n = Restore-Previous $dir $prev $files
-        "The new version did not start within 60 seconds: put the previous version back ($n files) and started it."
+        "The new version did not start within 120 seconds: put the previous version back ($n files) and started it."
         try {
             Add-Content -Path (Join-Path $dir 'guardian.log') -Value ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') +
                 "  update: the new version did not start; rolled back to the previous version ($n files)")

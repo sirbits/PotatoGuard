@@ -1,6 +1,6 @@
-# PotatoGuard - Specification
+﻿# PotatoGuard - Specification
 
-**Version:** 1.9.0
+**Version:** 1.9.1
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -387,7 +387,7 @@ disappears with the measurement.
 ### FR-33 - Rollback and signature
 The installer stages and checks every file before it stops the running guardian,
 keeps the previous files in `previous\`, and, after starting the new version,
-waits up to 60 s for a heartbeat later than the start. If none arrives it
+waits up to 120 s (a slow PC can take a minute to start it) for a heartbeat later than the start. If none arrives it
 restores the previous files, starts them, logs the rollback and reports failure.
 Releases may be signed: `make-installer.ps1 -CertThumbprint` signs the setup, and
 `$PINNED_THUMBPRINT` in the guardian makes a setup that is not validly signed by
@@ -512,6 +512,16 @@ as well lifts every background limit. Three late moves end the guardian's sleep
 early. The hook never blocks, is re-installed every minute in case Windows
 dropped it, its code is touched after the guardian trims itself, and a file
 named `no-pointer-watch` beside the log turns it off.
+
+**Off by default since 1.9.1 (BL-11).** Every mouse and touchpad move waits for
+every low-level hook before the pointer moves, and this hook lives in a busy
+.NET process that pauses for garbage collection, runs multi-second ticks and
+trims its own memory. On 2026-12-14 the pointer lagged with the processor at
+30% and no paging, while touch still worked: the measuring hook was itself a
+cause of the lag it measured. The hook now runs only when a file named
+`pointer-watch` is beside the log; without it the FR-42 rescue is driven by
+processor load and late wake-ups (`Test-PointerAtRisk`), which add nothing to
+the pointer's path.
 **Acceptance:** `Get-PointerVerdict` under test; a live check with a slow hook
 counts the late moves and with no hook counts none.
 
@@ -588,6 +598,95 @@ names only the program held back just before the lag.
 ### FR-52 - The learning file is safe
 A `brain.json` that cannot be read is moved to `brain.json.bad`, logged, and
 learning starts again from nothing.
+
+### FR-53 - No release that only comes back
+A program that takes back most of what was released from it is in use, however
+small the amount: regaining at least 75% of the release (and at least 16 MB)
+by the next look counts as taking it back, as does regaining 150 MB. Releasing
+it again would only make it read the same pages back from the disk, which is
+the stall the guardian exists to prevent.
+**Acceptance:** `Test-TookBack` under test: 40 MB released and 35 MB regained
+is taken back; 40 MB released and 10 MB regained is not; 150 MB regrowth always is.
+
+### FR-54 - A real shortage is named, not churned
+When memory has been critical or emergency for 3 minutes and the releases in
+that time have not raised free memory by at least a quarter of what they
+released (and 150 MB), the programs simply need more memory than the PC has.
+The guardian then knows that its release is futile and, until free memory has
+been above the critical floor for 2 minutes:
+- releases only from programs that are doing nothing, at a quarter of the pace;
+- the rescue ladder releases nothing while the user is present;
+- closes idle helpers at once (FR-30) and keeps background memory priority low;
+- tells the user once per 15 minutes, in plain words, that the PC needs more
+  memory than it has and which program to close, biggest first, with how many
+  MB that would give back;
+- journals `shortage` once when it starts, with the programs that hold most.
+No program is closed automatically (SR-1).
+**Acceptance:** `Get-ShortageVerdict` under test: 3 minutes of 40 MB releases
+with no gain is a shortage; releases that raise free memory are not; under
+3 minutes is not.
+
+### FR-55 - Clean hand-over on upgrade
+(The guardian also checks for the stop request every second while it sleeps,
+so a hand-over takes about a second, not a whole tick.)
+
+The live guardian runs elevated, so a normal installer can neither read its
+command line nor stop it. The hand-over therefore does not depend on either:
+- the guardian writes `running.txt` (its process id and version) when it starts,
+  and leaves at its next tick, tray icon removed, when `stop.request` is newer
+  than its own start;
+- the installer and the uninstaller write `stop.request` and wait up to 20 s
+  for the single-instance lock to be free; a guardian older than 1.9.1, which
+  does not read the request, is then stopped by an elevated step (one Windows
+  consent prompt);
+- the installer counts the new version as started only when the heartbeat is
+  fresh **and** `running.txt` names the new version, so the old guardian's
+  heartbeat can never pass for the new one;
+- an installer without administrator rights keeps an elevated sign-in task as
+  it is instead of replacing it with a limited one.
+**Acceptance:** `Test-GuardianBeat` under test: a fresh heartbeat with the old
+version in `running.txt` is not the new version; with the new version it is.
+Found on 2026-12-14: a normal-rights upgrade to 1.9.1 reported success while
+1.9.0 kept running.
+
+### FR-56 - Your list never outranks the pointer
+A program on the user's protected list (FR-28) is still never trimmed, put in
+efficiency mode, kept off a core or throttled. But when it is in the
+background, holds half the processor or more for two looks 5 s apart, and the
+processor is at 85% or more, it is lowered to BelowNormal so the pointer and
+the program in front go first. It keeps every idle cycle, so a long build or
+test run still finishes. Its priority is restored as soon as it comes to the
+front, falls below a quarter of the processor, or the processor falls to 60%.
+The system never-touch list (FR-42) is never lowered.
+Found on 2026-12-14: a protected `python` test run held 73% of a 4-core PC for
+over 20 minutes and the pointer lagged throughout.
+**Acceptance:** `Test-KeptYields` under test: 0.73 of the processor at 90% in
+the background yields; in front it does not; at 70% processor it does not;
+0.3 of the processor does not.
+
+### FR-57 - Touchpad revive
+A touchpad whose driver gets stuck makes the pointer hang in one place and then
+jump, while the touch screen and the rest of the PC work normally. Restarting
+the touchpad device cured it on 2026-12-14. The guardian watches for this
+without standing in the pointer's path: it reads the pointing devices' raw
+input (a copy Windows posts on the side, not a hook) on a thread of its own and
+compares it with where the pointer is. Two signs count:
+- **stall:** the touchpad keeps sending movement for 1.5 s or more while the
+  pointer does not move (not counted while the pointer is hidden, confined to
+  part of the screen, or against a screen edge);
+- **burst:** after 0.5 s or more of silence, 12 or more movement reports arrive
+  within 50 ms: movement the touchpad held back and then delivered at once.
+Two stalls, or three bursts, within a minute from the touchpad (not an external
+mouse) restart the touchpad device (its I2C or USB parent) with `pnputil
+/restart-device`. At most once per 10 minutes and three times an hour; if it
+still freezes after that, the user is told once per 6 hours that the touchpad
+keeps freezing and to update its driver or clean and dry the pad. Every restart
+is journalled as `touchpad`. A guardian without administrator rights cannot
+restart a device: it says so once. A file named `no-touchpad-revive` beside the
+log turns this off.
+**Acceptance:** `Test-TouchpadRestart` and `ConvertFrom-RawDeviceName` under
+test: two stalls in a minute restart; one does not; three bursts restart; a
+restart 5 minutes ago means wait; three restarts in the hour means give up.
 
 ## 6. Safety requirements
 
@@ -673,6 +772,10 @@ learning starts again from nothing.
 | FR-41 | `Clean-Temp`, `Test-TempDeletable`, temp block in main loop, `temp-clean.txt` |
 | FR-43 | `PointerWatch` (hook thread), `Get-PointerVerdict`, pointer block and sleep break in main loop, `no-pointer-watch` |
 | FR-44..49 | learning block (`Load-Brain`, `Update-Brain`, `Apply-Brain`, `Fade-Brain`, `Save-Brain`, `Get-BrainSummary`, `Test-Gentle`), `brain.json`, `learned.txt` |
+| FR-57 | `TouchWatch` (raw input thread), `Test-TouchpadRestart`, `ConvertFrom-RawDeviceName`, `Restart-Touchpad` |
+| FR-56 | `Test-KeptYields`, `Step-KeptYield`, `$script:keptLow` |
+| FR-55 | `Test-GuardianBeat`, `Stop-Guardian`, `stop.request`, `running.txt` |
+| FR-53..54 | `Test-TookBack`, `Get-ShortageVerdict`, `$script:shortage` |
 | FR-50..52 | `Get-LagFeatures`, `Get-LagProbability`, `Step-Model`, `Test-ModelWarns`, `Get-LikelyCause`, `$script:heldAt`, `Load-Brain` recovery |
 | FR-42 | `$never` pointer path, `Test-PointerSafe`, `Test-PointerAtRisk`, `Rescue-Pointer`, pointer block in main loop |
 | FR-12 | `param(-Rescue)`, `Invoke-Rescue`, `rescue.vbs` |
@@ -723,9 +826,13 @@ The setup package is flat: every file is unpacked side by side.
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **1.9.0**.
+a changelog entry. Current: **1.9.1**.
 
 ## 11. Backlog
 
 Done in 1.8.0: BL-1 (FR-31 automatic updates), BL-2 (FR-44), BL-3 (FR-45),
-BL-4 (FR-46), BL-5 (FR-47), BL-6 (FR-48), BL-7 (FR-49). Nothing is open.
+BL-4 (FR-46), BL-5 (FR-47), BL-6 (FR-48), BL-7 (FR-49).
+
+Done in 1.9.1: BL-8 (FR-53, FR-54), BL-9 (FR-55), BL-10 (FR-56), BL-11 (FR-43 hook off by default), BL-12 (FR-57). Found on a real 8 GB PC on 2026-12-14:
+an hour at critical, 12.8 GB "released" 40 MB at a time and taken straight
+back, pointer lagging throughout. Nothing is open.

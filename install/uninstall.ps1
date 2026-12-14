@@ -84,6 +84,11 @@ Say '--------------------------------------------------------------'
 
 # ---- 1. its processes ----------------------------------------------------
 Say 'Stopping it'
+# FR-55: ask the guardian to leave first; an elevated one hides its command line.
+if (-not $DryRun -and (Test-Path (Join-Path $env:ProgramData 'PCGuardian'))) {
+    try { Set-Content -Path (Join-Path $env:ProgramData 'PCGuardian\stop.request') -Value (Get-Date -Format o) -Encoding ascii } catch {}
+    Start-Sleep -Seconds 8
+}
 $pattern = 'PCGuardian\\(guardian|watchdog|system-relief)\.ps1|PotatoGuard\\setup\\(start|rescue|watchdog)\.vbs'
 $running = @(Get-CimInstance Win32_Process |
     Where-Object { $_.CommandLine -match $pattern -and $_.Name -in @('powershell.exe', 'wscript.exe') })

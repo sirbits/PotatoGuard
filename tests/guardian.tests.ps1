@@ -279,6 +279,12 @@ try {
     Check 'a stale heartbeat is not a running guardian' (-not (Test-GuardianBeat $beat (Get-Date).AddMinutes(-1) 1))
     Set-Content -Path $beat -Value (Get-Date).AddMinutes(1).ToString('o')
     Check 'a fresh heartbeat is a running guardian' (Test-GuardianBeat $beat (Get-Date).AddMinutes(-1) 2)
+    $runTxt = Join-Path (Split-Path $beat -Parent) 'running.txt'
+    Set-Content -Path $runTxt -Value '4242 1.9.0'
+    Check 'FR-55: the old version still beating is not the new version' (-not (Test-GuardianBeat $beat (Get-Date).AddMinutes(-1) 1 '1.9.1'))
+    Set-Content -Path $runTxt -Value '4343 1.9.1'
+    Check 'FR-55: a fresh beat from the new version is the new version' (Test-GuardianBeat $beat (Get-Date).AddMinutes(-1) 2 '1.9.1')
+    Remove-Item -LiteralPath $runTxt -Force
 } finally { Remove-Item -LiteralPath $beatDir -Recurse -Force -ErrorAction SilentlyContinue }
 
 $rollDir = Join-Path ([IO.Path]::GetTempPath()) ('pgroll-' + [guid]::NewGuid().ToString('N'))
@@ -308,6 +314,49 @@ $aText = [IO.File]::ReadAllText((Join-Path $root 'src\guardian-admin.ps1'))
 Check 'the administrator undo starts the services that were running before' `
     ($aText.Contains('running.ContainsKey') -and $aText.Contains('Start-Service -Name $n'))
 Check 'the guardian records the Bluetooth change, so uninstall can undo it' ($gText.Contains('bt-off.txt'))
+
+# ---- FR-57: touchpad revive (BL-12)
+. ([scriptblock]::Create((Get-FunctionsText $guardian @('ConvertFrom-RawDeviceName', 'Test-TouchpadRestart'))))
+Check 'FR-57: a raw device name maps to its device instance' ((ConvertFrom-RawDeviceName '\\?\HID#MSFT0001&Col02#5&3567a8c5&0&0001#{378de44c-56ef-11d1-bc8c-00a0c91405dd}') -eq 'HID\MSFT0001&COL02\5&3567A8C5&0&0001')
+$n0 = Get-Date '2026-12-14T14:00:00'
+$st = @(@{ at = $n0.AddSeconds(-30); kind = 'stall' }, @{ at = $n0.AddSeconds(-5); kind = 'stall' })
+Check 'FR-57: two stalls in a minute restart the touchpad' ((Test-TouchpadRestart $st @() $n0) -eq 'restart')
+Check 'FR-57: one stall does not' ((Test-TouchpadRestart @($st[1]) @() $n0) -eq 'none')
+Check 'FR-57: stalls older than a minute do not count' ((Test-TouchpadRestart $st @() $n0.AddSeconds(40)) -eq 'none')
+$bu = @(1..3 | ForEach-Object { @{ at = $n0.AddSeconds(-$_ * 10); kind = 'burst' } })
+Check 'FR-57: three bursts in a minute restart the touchpad' ((Test-TouchpadRestart $bu @() $n0) -eq 'restart')
+Check 'FR-57: a restart 5 minutes ago means wait' ((Test-TouchpadRestart $st @($n0.AddMinutes(-5)) $n0) -eq 'wait')
+Check 'FR-57: three restarts in the hour means give up' ((Test-TouchpadRestart $st @($n0.AddMinutes(-50), $n0.AddMinutes(-30), $n0.AddMinutes(-15)) $n0) -eq 'give-up')
+Check 'FR-57: the watch is raw input, not a hook' ($gText.Contains('RegisterRawInputDevices(r, 1') -and $gText.Contains('class TouchWatch'))
+
+# ---- FR-56: the user's list never outranks the pointer (BL-10)
+. ([scriptblock]::Create((Get-FunctionsText $guardian @('Test-KeptYields'))))
+Check 'FR-56: a protected program at 73% in the background yields at 90%' (Test-KeptYields 0.73 90 $false)
+Check 'FR-56: in front it does not yield' (-not (Test-KeptYields 0.73 90 $true))
+Check 'FR-56: at 70% processor it does not yield' (-not (Test-KeptYields 0.73 70 $false))
+Check 'FR-56: a third of the processor does not yield' (-not (Test-KeptYields 0.3 95 $false))
+Check 'FR-56: lowered only to BelowNormal, never Idle' ($gText.Contains("`$p.PriorityClass = 'BelowNormal'") -and -not $gText.Contains("PriorityClass = 'Idle'"))
+
+# ---- FR-53 / FR-54: no futile release (BL-8)
+. ([scriptblock]::Create((Get-FunctionsText $guardian @('Test-TookBack', 'Get-ShortageVerdict'))))
+Check 'FR-53: 40 MB released and 35 MB regained is taken back' (Test-TookBack 40 35)
+Check 'FR-53: 40 MB released and 10 MB regained is not taken back' (-not (Test-TookBack 40 10))
+Check 'FR-53: a few MB of noise is not taken back' (-not (Test-TookBack 10 9))
+Check 'FR-53: 150 MB of regrowth always is' (Test-TookBack 0 150)
+$t0 = Get-Date '2026-12-14T12:00:00'
+$flat = @(0..19 | ForEach-Object { @{ at = $t0.AddSeconds($_ * 9); freed = 40; avail = 260 + ($_ % 3) * 10 } })
+Check 'FR-54: 3 minutes of 40 MB releases with no gain is a shortage' (Get-ShortageVerdict $flat $t0.AddSeconds(180) $t0)
+$rise = @(0..19 | ForEach-Object { @{ at = $t0.AddSeconds($_ * 9); freed = 40; avail = 260 + $_ * 30 } })
+Check 'FR-54: releases that raise free memory are not a shortage' (-not (Get-ShortageVerdict $rise $t0.AddSeconds(180) $t0))
+Check 'FR-54: under 3 minutes is not a shortage' (-not (Get-ShortageVerdict $flat $t0.AddSeconds(170) $t0.AddSeconds(10)))
+Check 'FR-54: no pressure, no shortage' (-not (Get-ShortageVerdict $flat $t0.AddSeconds(180) $null))
+Check 'BL-11: the mouse hook is off unless pointer-watch is present' ($gText.Contains("if ((Test-Path (Join-Path `$dir 'pointer-watch'))"))
+Check 'FR-55: the guardian looks for a stop request while it sleeps' ($gText.Contains('(Test-Path $stopFile)) { break }'))
+Check 'FR-55: a kept sign-in task is enabled again after the swap' ([IO.File]::ReadAllText((Join-Path $root 'install\install.ps1')) -match "Enable-ScheduledTask -TaskName \`$task -ErrorAction SilentlyContinue \| Out-Null\s+'   kept the elevated")
+Check 'FR-55: a normal-rights install keeps an elevated sign-in task' ([IO.File]::ReadAllText((Join-Path $root 'install\install.ps1')).Contains("-not `$isAdmin -and `$existing -and `$existing.Principal.RunLevel -eq 'Highest'"))
+Check 'FR-55: the guardian leaves on a stop request newer than its start' ($gText.Contains("(Get-Item `$stopFile).LastWriteTime -gt `$script:startedAt"))
+Check 'FR-55: the guardian writes running.txt with its version' ($gText.Contains('"$PID $VERSION"'))
+Check 'FR-54: the rescue ladder releases nothing in a shortage while you are present' ($gText.Contains('$script:shortage -and -not $plan.deep'))
 
 Write-Host ''
 if ($script:failed -gt 0) {
