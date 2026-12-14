@@ -387,7 +387,11 @@ disappears with the measurement.
 ### FR-33 - Rollback and signature
 The installer stages and checks every file before it stops the running guardian,
 keeps the previous files in `previous\`, and, after starting the new version,
-waits up to 120 s (a slow PC can take a minute to start it) for a heartbeat later than the start. If none arrives it
+waits up to 120 s (a slow PC can take a minute to start it) for a heartbeat later than the start.
+When `previous\` was left by an elevated install and is owned by Administrators,
+a normal install cannot replace it; the backup then goes to a fresh
+`previous-<yyyyMMddHHmmss>\` of its own, older backups it owns are removed, and
+a rollback uses the newest backup that holds a guardian (`Get-PreviousDir`). If none arrives it
 restores the previous files, starts them, logs the rollback and reports failure.
 Releases may be signed: `make-installer.ps1 -CertThumbprint` signs the setup, and
 `$PINNED_THUMBPRINT` in the guardian makes a setup that is not validly signed by
@@ -833,6 +837,6 @@ a changelog entry. Current: **1.9.1**.
 Done in 1.8.0: BL-1 (FR-31 automatic updates), BL-2 (FR-44), BL-3 (FR-45),
 BL-4 (FR-46), BL-5 (FR-47), BL-6 (FR-48), BL-7 (FR-49).
 
-Done in 1.9.1: BL-8 (FR-53, FR-54), BL-9 (FR-55), BL-10 (FR-56), BL-11 (FR-43 hook off by default), BL-12 (FR-57). Found on a real 8 GB PC on 2026-12-14:
+Done in 1.9.1: BL-8 (FR-53, FR-54), BL-9 (FR-55), BL-10 (FR-56), BL-11 (FR-43 hook off by default), BL-12 (FR-57), BL-13 (FR-33 backup when previous\ is not ours). Found on a real 8 GB PC on 2026-12-14:
 an hour at critical, 12.8 GB "released" 40 MB at a time and taken straight
 back, pointer lagging throughout. Nothing is open.

@@ -281,6 +281,18 @@ try {
     Check 'a fresh heartbeat is a running guardian' (Test-GuardianBeat $beat (Get-Date).AddMinutes(-1) 2)
     $runTxt = Join-Path (Split-Path $beat -Parent) 'running.txt'
     Set-Content -Path $runTxt -Value '4242 1.9.0'
+    . ([scriptblock]::Create((Get-FunctionsText (Join-Path $root 'install\install.ps1') @('Get-PreviousDir', 'Save-Previous'))))
+    $pd = Join-Path $beatDir 'pd'; New-Item -ItemType Directory -Force $pd | Out-Null
+    Set-Content (Join-Path $pd 'guardian.ps1') 'live'
+    Check 'BL-13: with no backup yet, previous is the backup folder' ((Get-PreviousDir $pd) -eq (Join-Path $pd 'previous'))
+    $to = Save-Previous $pd @('guardian.ps1')
+    Check 'BL-13: a backup goes to previous when it can' (($to -eq (Join-Path $pd 'previous')) -and (Test-Path (Join-Path $to 'guardian.ps1')))
+    $old = Join-Path $pd 'previous-20260101000000'; New-Item -ItemType Directory -Force $old | Out-Null
+    Set-Content (Join-Path $old 'guardian.ps1') 'old'; (Get-Item $old).LastWriteTime = (Get-Date).AddDays(-1)
+    Check 'BL-13: the newest backup is the one used' ((Get-PreviousDir $pd) -eq (Join-Path $pd 'previous'))
+    $to = Save-Previous $pd @('guardian.ps1')
+    Check 'BL-13: older backups of our own are removed' (-not (Test-Path $old))
+    Remove-Item -LiteralPath $pd -Recurse -Force
     Check 'FR-55: the old version still beating is not the new version' (-not (Test-GuardianBeat $beat (Get-Date).AddMinutes(-1) 1 '1.9.1'))
     Set-Content -Path $runTxt -Value '4343 1.9.1'
     Check 'FR-55: a fresh beat from the new version is the new version' (Test-GuardianBeat $beat (Get-Date).AddMinutes(-1) 2 '1.9.1')

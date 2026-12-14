@@ -25,6 +25,9 @@
   the touchpad device, at most three times an hour, and then tells you if it
   still freezes. It watches through raw input, which is never in the pointer's
   path (FR-57).
+- **The rollback backup is always refreshed.** A `previous` folder left by an
+  elevated install could not be replaced by a normal install. The backup now
+  goes to a fresh folder of its own, and a rollback uses the newest one.
 - **Upgrades really replace the running copy.** The guardian runs elevated, so
   a normal installer could not stop it and took the old copy's heartbeat for
   the new one. The installer now asks it to hand over, checks the version that
