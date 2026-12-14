@@ -1,6 +1,6 @@
 ﻿# PotatoGuard - Specification
 
-**Version:** 1.9.1
+**Version:** 1.9.2
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -692,6 +692,31 @@ log turns this off.
 test: two stalls in a minute restart; one does not; three bursts restart; a
 restart 5 minutes ago means wait; three restarts in the hour means give up.
 
+### FR-58 - Nothing a normal account can change runs as administrator
+The live guardian runs elevated. Until 1.9.2 its scripts, launchers and
+rollback backups sat in `%ProgramData%\PCGuardian`, where any normal account
+could create and change files; updates were downloaded to the user's own
+folder before being run elevated; two tray items ran scripts from the user's
+folder elevated, with no prompt because the guardian was already elevated; and
+its PowerShell loaded modules from the user's Documents first. Any program
+running as the user could therefore become administrator silently. Now:
+- the folder and everything in it belong to Administrators, with no inherited
+  rights; Users may read and run, and may write only `watchdog.log` and
+  `watchdog-restart.txt`, which the normal-rights watchdog keeps
+  (`Protect-GuardianDir`). The installer does this after the copy, and an
+  elevated guardian checks it at every start and repairs it (`Test-GuardianDirOpen`),
+  so an existing install is closed without a reinstall;
+- the installer asks for administrator approval itself; if it is refused and
+  the installed guardian runs elevated, nothing is changed. On a PC without an
+  elevated guardian it goes on and installs one that runs with normal rights;
+- updates are downloaded to `update\` inside the protected folder;
+- the tray's administrator items run only the copies in the protected folder
+  (`install-admin.ps1` and `guardian-admin.ps1` are installed there);
+- the guardian sets its module path to the system folders only.
+**Acceptance:** `Test-AclOpen` under test: Users with Modify is open, Users with
+ReadAndExecute is not, a non-admin owner is open; live, a normal account cannot
+write `guardian.ps1` after install or after an elevated guardian start.
+
 ## 6. Safety requirements
 
 - **SR-1** Never terminate a user application, except the shell per FR-10 and a
@@ -722,6 +747,7 @@ restart 5 minutes ago means wait; three restarts in the hour means give up.
   service start type or running state, registry value or radio state that
   PotatoGuard changed is left behind, and the uninstaller checks that instead
   of assuming it.
+- **SR-14** Nothing a normal account can change runs as administrator (FR-58).
 
 ## 7. Performance budget
 
@@ -776,6 +802,7 @@ restart 5 minutes ago means wait; three restarts in the hour means give up.
 | FR-41 | `Clean-Temp`, `Test-TempDeletable`, temp block in main loop, `temp-clean.txt` |
 | FR-43 | `PointerWatch` (hook thread), `Get-PointerVerdict`, pointer block and sleep break in main loop, `no-pointer-watch` |
 | FR-44..49 | learning block (`Load-Brain`, `Update-Brain`, `Apply-Brain`, `Fade-Brain`, `Save-Brain`, `Get-BrainSummary`, `Test-Gentle`), `brain.json`, `learned.txt` |
+| FR-58 | `Test-AclOpen`, `Get-AclRules`, `Test-GuardianDirOpen`, `Protect-GuardianDir`, installer self-elevation |
 | FR-57 | `TouchWatch` (raw input thread), `Test-TouchpadRestart`, `ConvertFrom-RawDeviceName`, `Restart-Touchpad` |
 | FR-56 | `Test-KeptYields`, `Step-KeptYield`, `$script:keptLow` |
 | FR-55 | `Test-GuardianBeat`, `Stop-Guardian`, `stop.request`, `running.txt` |
@@ -830,13 +857,15 @@ The setup package is flat: every file is unpacked side by side.
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **1.9.1**.
+a changelog entry. Current: **1.9.2**.
 
 ## 11. Backlog
 
 Done in 1.8.0: BL-1 (FR-31 automatic updates), BL-2 (FR-44), BL-3 (FR-45),
 BL-4 (FR-46), BL-5 (FR-47), BL-6 (FR-48), BL-7 (FR-49).
 
-Done in 1.9.1: BL-8 (FR-53, FR-54), BL-9 (FR-55), BL-10 (FR-56), BL-11 (FR-43 hook off by default), BL-12 (FR-57), BL-13 (FR-33 backup when previous\ is not ours). Found on a real 8 GB PC on 2026-12-14:
+Done in 1.9.1: BL-8 (FR-53, FR-54), BL-9 (FR-55), BL-10 (FR-56), BL-11 (FR-43 hook off by default), BL-12 (FR-57), BL-13 (FR-33 backup when previous\ is not ours).
+
+Done in 1.9.2: BL-14 (FR-58, SR-14). Found on a real 8 GB PC on 2026-12-14:
 an hour at critical, 12.8 GB "released" 40 MB at a time and taken straight
 back, pointer lagging throughout. Nothing is open.

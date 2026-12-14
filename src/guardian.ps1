@@ -1,4 +1,4 @@
-# PotatoGuard 1.9.1 - self-healing, maximum-aggression mode.
+# PotatoGuard 1.9.2 - self-healing, maximum-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -98,7 +98,11 @@
 
 param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then exit
 
-$VERSION = '1.9.1'
+# FR-58: an elevated PowerShell must not load modules from the user's own
+# Documents, which any program running as the user can write.
+$env:PSModulePath = (Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\Modules') + ';' + (Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules')
+
+$VERSION = '1.9.2'
 # When releases are signed, put the signing certificate's thumbprint here and a
 # setup that is not signed by it is refused (FR-33). See tools\make-installer.ps1
 # -CertThumbprint. Empty: releases are not signed, and the published size and
@@ -556,6 +560,14 @@ $script:ptrLagRun = 0
 # busy .NET process (GC pauses, long ticks, self-trim) made the pointer lag.
 if ((Test-Path (Join-Path $dir 'pointer-watch')) -and -not (Test-Path (Join-Path $dir 'no-pointer-watch'))) {
     try { Add-Type -TypeDefinition $pointerSource; $script:ptrWatch = [PointerWatch]::Start() } catch {}
+}
+
+# FR-58: an elevated guardian closes its own folder if anything left it open.
+if (-not $Rescue -and ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+    $script:dirWasOpen = $false
+    try {
+        if (Test-GuardianDirOpen $dir) { $script:dirWasOpen = $true; [void](Protect-GuardianDir $dir) }
+    } catch {}
 }
 
 # FR-57: start the raw-input touchpad watch (no hook; off with no-touchpad-revive).
@@ -1067,6 +1079,49 @@ function Step-Touchpad($now) {
         Write-Journal 'touchpad' 'still freezing after 3 restarts in an hour: user told'
     }
     while ($script:tpRestarts.Count -gt 0 -and ($now - $script:tpRestarts[0]).TotalMinutes -gt 60) { $script:tpRestarts.RemoveAt(0) }
+}
+
+# FR-58 / SR-14: nothing a normal account can change runs as administrator.
+# The folder and everything in it belong to Administrators; Users may read and
+# run, and may write only the two files the normal-rights watchdog keeps.
+function Test-AclOpen($rules) {
+    # $rules: @{ sid; rights (string); allow (bool) }. Open = a non-admin group
+    # (Users, Authenticated Users, Everyone, Interactive) may write or delete.
+    foreach ($r in $rules) {
+        if (-not $r.allow) { continue }
+        if ($r.sid -notin 'S-1-5-32-545', 'S-1-5-11', 'S-1-1-0', 'S-1-5-4') { continue }
+        if ($r.rights -match 'FullControl|Modify|Write|CreateFiles|AppendData|Delete|ChangePermissions|TakeOwnership') { return $true }
+    }
+    return $false
+}
+function Get-AclRules($path) {
+    $a = Get-Acl -LiteralPath $path
+    foreach ($r in $a.Access) {
+        $sid = try { $r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { "$($r.IdentityReference)" }
+        @{ sid = $sid; rights = "$($r.FileSystemRights)"; allow = ($r.AccessControlType -eq 'Allow') }
+    }
+    $o = try { (New-Object Security.Principal.NTAccount($a.Owner)).Translate([Security.Principal.SecurityIdentifier]).Value } catch { '' }
+    if ($o -and $o -notin 'S-1-5-32-544', 'S-1-5-18') { @{ sid = 'S-1-1-0'; rights = 'ChangePermissions'; allow = $true } }   # a non-admin owner can rewrite the ACL
+}
+function Test-GuardianDirOpen($dir) {
+    if (Test-AclOpen @(Get-AclRules $dir)) { return $true }
+    foreach ($f in 'guardian.ps1', 'start.vbs', 'system-relief.ps1') {
+        $p = Join-Path $dir $f
+        if ((Test-Path $p) -and (Test-AclOpen @(Get-AclRules $p))) { return $true }
+    }
+    return $false
+}
+function Protect-GuardianDir($dir) {
+    & icacls.exe $dir /setowner '*S-1-5-32-544' /T /C /Q 2>&1 | Out-Null
+    & icacls.exe $dir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /Q 2>&1 | Out-Null
+    $ok = ($LASTEXITCODE -eq 0)
+    & icacls.exe (Join-Path $dir '*') /reset /T /C /Q 2>&1 | Out-Null
+    foreach ($f in 'watchdog.log', 'watchdog-restart.txt') {
+        $p = Join-Path $dir $f
+        if (-not (Test-Path $p)) { New-Item -ItemType File -Path $p -Force | Out-Null }
+        & icacls.exe $p /grant '*S-1-5-32-545:M' /Q 2>&1 | Out-Null
+    }
+    return $ok
 }
 
 # Pressure classes (FR-3). One function instead of three inline tests, so the
@@ -2443,7 +2498,7 @@ function Get-UpdatePackage($rel) {
     # same size, same SHA-256. Returns the path, or $null when anything at all
     # is off. Nothing in this function runs the file.
     if (-not $rel -or -not $rel.AssetUrl) { return $null }
-    $dirU = Join-Path $env:LOCALAPPDATA 'PotatoGuard\update'
+    $dirU = Join-Path $dir 'update'     # FR-58: inside the protected folder
     $file = Join-Path $dirU 'PotatoGuard-Setup.exe'
     try {
         New-Item -ItemType Directory -Force -Path $dirU | Out-Null
@@ -2523,7 +2578,6 @@ function Start-SystemRelief {
     # Release what the programs Windows runs as SYSTEM hold. Nothing is closed:
     # only their working sets are emptied, which Windows refills on demand.
     $file = Join-Path $PSScriptRoot 'system-relief.ps1'
-    if (-not (Test-Path $file)) { $file = Join-Path $setupDir 'system-relief.ps1' }
     if (-not (Test-Path $file)) {
         Write-Log 'system relief: system-relief.ps1 is missing; nothing was run'
         return $false
@@ -2543,7 +2597,7 @@ function Start-AdminRefresh {
     # A release can carry service changes the updater deliberately skipped
     # (-NoAdminPart). The installer then leaves admin-pending.txt beside the
     # log, and this item applies them on your click.
-    $file = Join-Path $setupDir 'install-admin.ps1'
+    $file = Join-Path $PSScriptRoot 'install-admin.ps1'   # FR-58: the protected copy only
     if (-not (Test-Path $file)) {
         Write-Log 'admin settings: install-admin.ps1 is missing; nothing was applied'
         return $false

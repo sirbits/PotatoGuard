@@ -1,5 +1,18 @@
 # Changelog
 
+## 1.9.2 - 2026-12-14
+
+- **Nothing a normal account can change runs as administrator.** The guardian
+  runs elevated, but its scripts, launchers and backups sat in a folder any
+  program running as you could change, updates were downloaded to your own
+  folder before being run elevated, and two tray items ran scripts from your
+  folder elevated without a prompt. Any program could have used that to become
+  administrator silently. The folder now belongs to Administrators, the
+  installer asks for approval itself, updates download into the protected
+  folder, the tray runs only protected copies, and the guardian loads system
+  modules only. An elevated guardian closes an existing install's folder at
+  its next start (FR-58, SR-14).
+
 ## 1.9.1 - 2026-12-14
 
 - **No more release that only comes back.** A program that takes back most of

@@ -14,7 +14,31 @@
 #     touched, so a copy that dies half way leaves the old install working;
 #   * after the swap it waits for a real heartbeat from the new version, and puts
 #     the previous files back if one does not arrive.
-param([switch]$NoAdminPart, [switch]$NoUpdatePause, [switch]$WeekendUpdates, [switch]$AutoUpdates, [switch]$ManualUpdates)
+param([switch]$NoAdminPart, [switch]$NoUpdatePause, [switch]$WeekendUpdates, [switch]$AutoUpdates, [switch]$ManualUpdates,
+      [switch]$NoElevate, [string]$ForUser = '')
+
+# FR-58: the guardian runs as administrator, so only an administrator may put
+# files where it runs them from. Ask for approval here, once, for everything.
+$isAdmin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $isAdmin -and -not $NoElevate) {
+    $sw = @($PSBoundParameters.Keys | Where-Object { $_ -ne 'ForUser' } | ForEach-Object { "-$_" }) -join ' '
+    $who = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $out = Join-Path $env:TEMP ('pg-install-' + [guid]::NewGuid().ToString('n') + '.txt')
+    $cmd = "& '$PSCommandPath' $sw -NoElevate -ForUser '$who' *> '$out'; exit `$LASTEXITCODE"
+    try {
+        $p = Start-Process powershell.exe -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ErrorAction Stop `
+            -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $cmd
+        if (Test-Path $out) { Get-Content $out; Remove-Item $out -Force -ErrorAction SilentlyContinue }
+        exit $p.ExitCode
+    } catch {
+        $t = Get-ScheduledTask -TaskName 'PC Guardian' -ErrorAction SilentlyContinue
+        if ($t -and $t.Principal.RunLevel -eq 'Highest') {
+            'Administrator approval was not given. The guardian runs with administrator rights, so only an administrator can update it. Nothing was changed.'
+            exit 1
+        }
+        '>> administrator approval not given: installing a guardian that runs with normal rights'
+    }
+}
 
 $ErrorActionPreference = 'Stop'
 $here  = $PSScriptRoot
@@ -22,7 +46,8 @@ $dir   = Join-Path $env:ProgramData 'PCGuardian'
 $task  = 'PC Guardian'
 $stage = Join-Path $dir 'staging'
 $prev  = Join-Path $dir 'previous'
-$files = 'guardian.ps1', 'start.vbs', 'rescue.vbs', 'watchdog.ps1', 'watchdog.vbs', 'potatoguard.ico', 'system-relief.ps1'
+$files = 'guardian.ps1', 'start.vbs', 'rescue.vbs', 'watchdog.ps1', 'watchdog.vbs', 'potatoguard.ico', 'system-relief.ps1',
+         'install-admin.ps1', 'guardian-admin.ps1'    # FR-58: the tray's admin items run these protected copies
 
 # The setup package is flat (everything beside this script); the repository
 # keeps the same files in src\ and assets\. Either works.
@@ -120,6 +145,49 @@ function Save-Previous($dir, $files) {
     return $to
 }
 
+# FR-58 / SR-14: nothing a normal account can change runs as administrator.
+# The folder and everything in it belong to Administrators; Users may read and
+# run, and may write only the two files the normal-rights watchdog keeps.
+function Test-AclOpen($rules) {
+    # $rules: @{ sid; rights (string); allow (bool) }. Open = a non-admin group
+    # (Users, Authenticated Users, Everyone, Interactive) may write or delete.
+    foreach ($r in $rules) {
+        if (-not $r.allow) { continue }
+        if ($r.sid -notin 'S-1-5-32-545', 'S-1-5-11', 'S-1-1-0', 'S-1-5-4') { continue }
+        if ($r.rights -match 'FullControl|Modify|Write|CreateFiles|AppendData|Delete|ChangePermissions|TakeOwnership') { return $true }
+    }
+    return $false
+}
+function Get-AclRules($path) {
+    $a = Get-Acl -LiteralPath $path
+    foreach ($r in $a.Access) {
+        $sid = try { $r.IdentityReference.Translate([Security.Principal.SecurityIdentifier]).Value } catch { "$($r.IdentityReference)" }
+        @{ sid = $sid; rights = "$($r.FileSystemRights)"; allow = ($r.AccessControlType -eq 'Allow') }
+    }
+    $o = try { (New-Object Security.Principal.NTAccount($a.Owner)).Translate([Security.Principal.SecurityIdentifier]).Value } catch { '' }
+    if ($o -and $o -notin 'S-1-5-32-544', 'S-1-5-18') { @{ sid = 'S-1-1-0'; rights = 'ChangePermissions'; allow = $true } }   # a non-admin owner can rewrite the ACL
+}
+function Test-GuardianDirOpen($dir) {
+    if (Test-AclOpen @(Get-AclRules $dir)) { return $true }
+    foreach ($f in 'guardian.ps1', 'start.vbs', 'system-relief.ps1') {
+        $p = Join-Path $dir $f
+        if ((Test-Path $p) -and (Test-AclOpen @(Get-AclRules $p))) { return $true }
+    }
+    return $false
+}
+function Protect-GuardianDir($dir) {
+    & icacls.exe $dir /setowner '*S-1-5-32-544' /T /C /Q 2>&1 | Out-Null
+    & icacls.exe $dir /inheritance:r /grant:r '*S-1-5-32-544:(OI)(CI)F' '*S-1-5-18:(OI)(CI)F' '*S-1-5-32-545:(OI)(CI)RX' /Q 2>&1 | Out-Null
+    $ok = ($LASTEXITCODE -eq 0)
+    & icacls.exe (Join-Path $dir '*') /reset /T /C /Q 2>&1 | Out-Null
+    foreach ($f in 'watchdog.log', 'watchdog-restart.txt') {
+        $p = Join-Path $dir $f
+        if (-not (Test-Path $p)) { New-Item -ItemType File -Path $p -Force | Out-Null }
+        & icacls.exe $p /grant '*S-1-5-32-545:M' /Q 2>&1 | Out-Null
+    }
+    return $ok
+}
+
 function Restore-Previous($dir, $prev, $files) {
     $back = 0
     foreach ($f in @($files)) {
@@ -138,6 +206,10 @@ elseif ($AutoUpdates) { Remove-Item -LiteralPath $manualMarker -Force -ErrorActi
 
 # ---- stage first, so a failure here changes nothing -----------------------
 '>> [1/5] Copying the guardian files'
+# FR-58: close the folder before staging, so nothing can change a file between
+# the check and the copy. A normal-rights install (approval refused, no
+# elevated guardian) leaves it as it is: what it installs runs with normal rights.
+if ($isAdmin -and (Test-Path $dir)) { [void](Protect-GuardianDir $dir) }
 if (Test-Path $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 foreach ($f in $files) { Copy-Item (Src $f) $stage -Force }
@@ -171,6 +243,7 @@ try {
     throw "the new files could not be copied ($($_.Exception.Message)); the previous version was kept"
 }
 Remove-Item -LiteralPath $stage -Recurse -Force -ErrorAction SilentlyContinue
+if ($isAdmin) { "   folder protected: $(if (Protect-GuardianDir $dir) { 'only administrators can change it' } else { 'FAILED' })" }
 
 # stop a copy that is already running, so the new one takes over (FR-55)
 $newVersion = ''
@@ -179,7 +252,7 @@ if ((Get-Content (Join-Path $dir 'guardian.ps1') -TotalCount 120 | Out-String) -
 
 '>> [2/5] Registering the guardian at sign-in'
 $vbs      = Join-Path $dir 'start.vbs'
-$me       = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+$me       = if ($ForUser) { $ForUser } else { [Security.Principal.WindowsIdentity]::GetCurrent().Name }
 # //B = batch mode: a script error is logged, never shown as a dialog.
 $action   = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "//B `"$vbs`""
 $trigger  = New-ScheduledTaskTrigger -AtLogOn -User $me
