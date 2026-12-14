@@ -87,6 +87,39 @@ function Stop-Guardian($dir) {
     if (Test-GuardianRunning) { return 'still running' } else { return 'stopped' }
 }
 
+# FR-33: the backup lives in previous\, or, when an elevated install left that
+# folder owned by Administrators, in a fresh previous-<time>\ of our own. The
+# newest one that holds a guardian is the backup.
+function Get-PreviousDir($dir) {
+    $c = @(Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^previous(-\d{14})?$' -and (Test-Path (Join-Path $_.FullName 'guardian.ps1')) } |
+        Sort-Object LastWriteTime -Descending)
+    if ($c.Count) { return $c[0].FullName }
+    return (Join-Path $dir 'previous')
+}
+function Save-Previous($dir, $files) {
+    $fill = {
+        param($to)
+        New-Item -ItemType Directory -Force -Path $to | Out-Null
+        foreach ($f in $files) { $p = Join-Path $dir $f; if (Test-Path $p) { Copy-Item $p $to -Force -ErrorAction Stop } }
+        (Get-Item -LiteralPath $to).LastWriteTime = Get-Date
+    }
+    $main = Join-Path $dir 'previous'
+    $to = $main
+    try {
+        if (Test-Path $main) { Remove-Item -LiteralPath $main -Recurse -Force -ErrorAction Stop }
+        & $fill $main
+    } catch {
+        $to = Join-Path $dir ('previous-' + (Get-Date -Format 'yyyyMMddHHmmss'))
+        & $fill $to
+    }
+    # Older backups of our own are no longer needed; ones we cannot delete stay.
+    Get-ChildItem -LiteralPath $dir -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^previous(-\d{14})?$' -and $_.FullName -ne $to } |
+        ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }
+    return $to
+}
+
 function Restore-Previous($dir, $prev, $files) {
     $back = 0
     foreach ($f in @($files)) {
@@ -112,22 +145,14 @@ foreach ($f in $files) {
     if (-not (Test-Path (Join-Path $stage $f))) { throw "$f did not copy; the guardian was not changed" }
 }
 
-# Keep the version that is running now, so it can be put back.
-# Best effort: a previous folder left by an earlier elevated install can be
-# owned by Administrators, which a normal install cannot delete. That must not
-# abort the install - the live files still install fine without a fresh backup.
+# Keep the version that is running now, so it can be put back. A previous\
+# folder left by an elevated install is owned by Administrators and cannot be
+# replaced by a normal install; the backup then goes to a fresh folder of our
+# own (Save-Previous). Still best effort: no backup never aborts the install.
 if (Test-Path (Join-Path $dir 'guardian.ps1')) {
-    try {
-        if (Test-Path $prev) { Remove-Item -LiteralPath $prev -Recurse -Force -ErrorAction Stop }
-        New-Item -ItemType Directory -Force -Path $prev | Out-Null
-        foreach ($f in $files) {
-            $p = Join-Path $dir $f
-            if (Test-Path $p) { Copy-Item $p $prev -Force -ErrorAction Stop }
-        }
-    } catch {
-        '>> previous backup not refreshed (continuing): ' + $_.Exception.Message
-    }
-}
+    try { $prev = Save-Previous $dir $files }
+    catch { '>> previous backup not refreshed (continuing): ' + $_.Exception.Message; $prev = Get-PreviousDir $dir }
+} else { $prev = Get-PreviousDir $dir }
 
 # ---- live guardian (per user, unelevated) --------------------------------
 # Installing replaces these scripts. Stop the tasks from firing mid-copy, or a
