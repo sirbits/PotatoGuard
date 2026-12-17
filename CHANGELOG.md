@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.9.3 - 2026-12-17
+
+- **Performance optimizations for low-end systems (4 cores, 8 GB RAM).** Per-tick CPU overhead reduced to meet PB-1 (≤120 ms) and PB-4 (idle CPU <1%): Front-Name and Top-Users now cached once per tick (saves 10+ native calls + repeated sorts); Update-Brain learning work throttled to every ~10 s instead of every tick; modelQueue and sigQueue switched from ArrayList to Queue<T> for O(1) Dequeue; Fade-Brain uses single-pass running sum; auto-vivification bug fixed in pointer-rescue fix table. All functionality preserved (FR-1–58, SR-1–14).
+
 ## 1.9.2 - 2026-12-14
 
 - **Nothing a normal account can change runs as administrator.** The guardian

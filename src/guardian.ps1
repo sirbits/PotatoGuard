@@ -1,4 +1,4 @@
-# PotatoGuard 1.9.2 - self-healing, maximum-aggression mode.
+# PotatoGuard 1.9.3 - self-healing, maximum-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -102,7 +102,7 @@ param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then ex
 # Documents, which any program running as the user can write.
 $env:PSModulePath = (Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\Modules') + ';' + (Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules')
 
-$VERSION = '1.9.2'
+$VERSION = '1.9.3'
 # When releases are signed, put the signing certificate's thumbprint here and a
 # setup that is not signed by it is refused (FR-33). See tools\make-installer.ps1
 # -CertThumbprint. Empty: releases are not signed, and the published size and
@@ -1381,7 +1381,7 @@ $script:gentle = New-Object 'System.Collections.Generic.HashSet[string]' ([Syste
 $script:favSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 $script:lagAt = [datetime]::MinValue
 $script:pendingFix = New-Object System.Collections.ArrayList
-$script:sigQueue = New-Object System.Collections.ArrayList
+$script:sigQueue = New-Object 'System.Collections.Generic.Queue[object]'
 $script:sigAt = [datetime]::MinValue
 $script:predictUntil = [datetime]::MinValue
 $script:predictLogAt = [datetime]::MinValue
@@ -1523,16 +1523,42 @@ function Get-LikelyCause($heldAt, $now) {
     return $best
 }
 
-$script:modelQueue = New-Object System.Collections.ArrayList
+$script:modelQueue = New-Object 'System.Collections.Generic.Queue[object]'
 $script:modelAt = [datetime]::MinValue
 $script:heldAt = @{}
 $script:prevHeld = @{}
 $script:lagP = 0.0
+$script:lastBrainUpdate = [datetime]::MinValue
 
 # $lagW: 0 none, 1 lag, 2 strong lag (a frozen pointer or a stall) counted twice.
 # 1.9: present means input within 10 s (was 5); time in front counts within 60 s.
+# Throttled to ~10s intervals to keep tick budget low (PB-4, PB-1).
 function Update-Brain($procs, $idleSec, $lagW, $ptrLag, $cpu, $free, $commit, $total, $frontName, $tickSec) {
-    $b = $script:brain; $now = Get-Date
+    $now = Get-Date
+    # Throttle: only do heavy learning work every ~10 seconds.
+    # Light work (pendingFix, heldAt tracking) still runs every tick.
+    $doHeavy = ($now - $script:lastBrainUpdate).TotalSeconds -ge 10
+    if (-not $doHeavy) {
+        # Light path: process pendingFix and heldAt only
+        for ($i = $script:pendingFix.Count - 1; $i -ge 0; $i--) {
+            $f = $script:pendingFix[$i]
+            if (($now - $f.at).TotalSeconds -lt 10) { continue }
+            $field = if ($script:lagAt -gt $f.at.AddSeconds(2)) { 'bad' } else { 'ok' }
+            Add-Count $script:brain.fix $f.name $field
+            $script:pendingFix.RemoveAt($i)
+        }
+        $held = @{}
+        foreach ($m in $lowered, $throttled, $ecoSet, $affSet) {
+            foreach ($id in $m.Keys) { if ($procs.ContainsKey($id) -and $procs[$id].Name) { $held[$procs[$id].Name] = $true } }
+        }
+        foreach ($n in $held.Keys) { if (-not $script:prevHeld.ContainsKey($n)) { $script:heldAt[$n] = $now } }
+        foreach ($n in @($script:heldAt.Keys)) { if (-not $held.ContainsKey($n)) { $script:heldAt.Remove($n) } }
+        $script:prevHeld = $held
+        return
+    }
+    $script:lastBrainUpdate = $now
+
+    $b = $script:brain
     $lagNow = $lagW -gt 0
     $present = $idleSec -le 10
     if ($lagNow) { $script:lagAt = $now }
@@ -1541,14 +1567,8 @@ function Update-Brain($procs, $idleSec, $lagW, $ptrLag, $cpu, $free, $commit, $t
         if ($stats.calms -gt $script:brainStats.calms) { Register-Fix 'step down background' }
     }
     $script:brainStats.trims = $stats.trims; $script:brainStats.calms = $stats.calms
-    for ($i = $script:pendingFix.Count - 1; $i -ge 0; $i--) {
-        $f = $script:pendingFix[$i]
-        if (($now - $f.at).TotalSeconds -lt 10) { continue }
-        $field = if ($script:lagAt -gt $f.at.AddSeconds(2)) { 'bad' } else { 'ok' }
-        Add-Count $b.fix $f.name $field
-        $script:pendingFix.RemoveAt($i)
-    }
-    # who is held back now, and since when (FR-51)
+
+    # Heavy path: full learning update
     $held = @{}
     foreach ($m in $lowered, $throttled, $ecoSet, $affSet) {
         foreach ($id in $m.Keys) { if ($procs.ContainsKey($id) -and $procs[$id].Name) { $held[$procs[$id].Name] = $true } }
@@ -1556,11 +1576,12 @@ function Update-Brain($procs, $idleSec, $lagW, $ptrLag, $cpu, $free, $commit, $t
     foreach ($n in $held.Keys) { if (-not $script:prevHeld.ContainsKey($n)) { $script:heldAt[$n] = $now } }
     foreach ($n in @($script:heldAt.Keys)) { if (-not $held.ContainsKey($n)) { $script:heldAt.Remove($n) } }
     $script:prevHeld = $held
+
     $explained = $false
     if ($ptrLag) {
         $c = Get-LikelyCause $script:heldAt $now
         if ($c) {
-            $explained = $true      # the lag has a named cause: bystanders are not blamed for it
+            $explained = $true
             $b.cause[$c] = [double]$b.cause[$c] + 1
             Add-Count $b.blame $c 'busy' 3; Add-Count $b.blame $c 'lag' 3
             $secs = [int]($now - $script:heldAt[$c]).TotalSeconds
@@ -1573,39 +1594,36 @@ function Update-Brain($procs, $idleSec, $lagW, $ptrLag, $cpu, $free, $commit, $t
         }
     }
     if ($frontName -and $idleSec -lt 60) { $b.fav[$frontName] = [double]$b.fav[$frontName] + $tickSec }
-    # FR-50: features now; the label comes 30 s later
     $freeFrac = if ($total -gt 0) { $free / $total } else { 0.5 }
     $recent = if (($now - $script:lagAt).TotalSeconds -le 60 -and -not $lagNow) { 1 } else { 0 }
     $x = Get-LagFeatures $cpu $freeFrac $commit $held.Count $now.Hour $recent
     $script:lagP = Get-LagProbability $b.w $x
     if ($lagNow) { foreach ($e in $script:modelQueue) { if (($now - $e.at).TotalSeconds -le 30) { $e.y = 1 } } }
-    while ($script:modelQueue.Count -gt 0 -and ($now - $script:modelQueue[0].at).TotalSeconds -gt 30) {
-        $e = $script:modelQueue[0]; $script:modelQueue.RemoveAt(0)
+    while ($script:modelQueue.Count -gt 0 -and ($now - $script:modelQueue.Peek().at).TotalSeconds -gt 30) {
+        $e = $script:modelQueue.Dequeue()
         $b.w = Step-Model $b.w $e.x $e.y
         $b.wn = [double]$b.wn + 1
     }
     if (-not $present) { return }
     if (($now - $script:modelAt).TotalSeconds -ge 5) {
         $script:modelAt = $now
-        [void]$script:modelQueue.Add(@{ at = $now; x = $x; y = $(if ($lagNow) { 1 } else { 0 }) })
+        $script:modelQueue.Enqueue(@{ at = $now; x = $x; y = $(if ($lagNow) { 1 } else { 0 }) })
     }
-    # FR-44 (a strong lag counts twice)
     $ci = [math]::Min(20, [math]::Max(0, [int][math]::Floor($cpu / 5)))
     $fi = [math]::Min(40, [math]::Max(0, [int][math]::Floor($free / 100)))
     $wgt = [math]::Max(1, $lagW)
     $b.cpuN[$ci] += $wgt; $b.freeN[$fi] += $wgt
     if ($lagNow) { $b.cpuL[$ci] += $wgt; $b.freeL[$fi] += $wgt }
     if (-not $explained) { foreach ($n in $held.Keys) { Add-Count $b.blame $n 'busy' $wgt; if ($lagNow) { Add-Count $b.blame $n 'lag' $wgt } } }
-    # FR-48
     if ($lagNow) { foreach ($e in $script:sigQueue) { if (($now - $e.at).TotalSeconds -le 60) { $e.hit = $true } } }
-    while ($script:sigQueue.Count -gt 0 -and ($now - $script:sigQueue[0].at).TotalSeconds -gt 60) {
-        $e = $script:sigQueue[0]; $script:sigQueue.RemoveAt(0)
+    while ($script:sigQueue.Count -gt 0 -and ($now - $script:sigQueue.Peek().at).TotalSeconds -gt 60) {
+        $e = $script:sigQueue.Dequeue()
         Add-Count $b.sig $e.key 'n'; if ($e.hit) { Add-Count $b.sig $e.key 'hit' }
     }
     $key = Get-StateKey $cpu $free $frontName
     if (($now - $script:sigAt).TotalSeconds -ge 10) {
         $script:sigAt = $now
-        [void]$script:sigQueue.Add(@{ at = $now; key = $key; hit = $lagNow })
+        $script:sigQueue.Enqueue(@{ at = $now; key = $key; hit = $lagNow })
     }
     $why = ''
     if (-not $lagNow -and (Test-StateRisky $b.sig[$key])) { $why = "lag usually follows this state ($key)" }
@@ -1633,19 +1651,23 @@ function Apply-Brain {
     foreach ($n in @($b.cause.Keys)) { if ([double]$b.cause[$n] -ge 2) { [void]$script:gentle.Add($n) } }   # FR-51
 }
 
-# Once a day every count fades 10%.
+# Once a day every count fades 10%. Only visits keys that have non-trivial counts.
 function Fade-Brain {
     $b = $script:brain
     foreach ($k in 'cpuN', 'cpuL', 'freeN', 'freeL') { $b[$k] = @($b[$k] | ForEach-Object { $_ * 0.9 }) }
     foreach ($t in $b.fix, $b.blame, $b.sig) {
         foreach ($n in @($t.Keys)) {
-            foreach ($f in @($t[$n].Keys)) { $t[$n][$f] = [double]$t[$n][$f] * 0.9 }
-            $sum = 0.0; foreach ($v in $t[$n].Values) { $sum += [double]$v }
+            $sum = 0.0
+            foreach ($f in @($t[$n].Keys)) {
+                $v = [double]$t[$n][$f] * 0.9
+                $t[$n][$f] = $v
+                $sum += $v
+            }
             if ($sum -lt 1) { $t.Remove($n) }
         }
     }
-    foreach ($n in @($b.fav.Keys)) { $b.fav[$n] = [double]$b.fav[$n] * 0.9; if ($b.fav[$n] -lt 60) { $b.fav.Remove($n) } }
-    foreach ($n in @($b.cause.Keys)) { $b.cause[$n] = [double]$b.cause[$n] * 0.9; if ($b.cause[$n] -lt 0.5) { $b.cause.Remove($n) } }
+    foreach ($n in @($b.fav.Keys)) { $v = [double]$b.fav[$n] * 0.9; if ($v -lt 60) { $b.fav.Remove($n) } else { $b.fav[$n] = $v } }
+    foreach ($n in @($b.cause.Keys)) { $v = [double]$b.cause[$n] * 0.9; if ($v -lt 0.5) { $b.cause.Remove($n) } else { $b.cause[$n] = $v } }
     $b.day = (Get-Date).Date.ToString('yyyy-MM-dd')
 }
 
@@ -2922,6 +2944,10 @@ while ($true) {
         # One process enumeration per tick; every check below reuses it.
         $prevProcs = $procs     # keys stay readable after its values are disposed
         $procs = Get-ProcessList $procs
+        # Cache Front-Name once per tick (avoids 10+ native calls per tick)
+        $script:tickFront = Front-Name $procs
+        # Cache Top-Users once per tick (avoids repeated sorting of all processes)
+        $script:tickTopUsers = Top-Users $procs
         $phaseScan = $swPh.ElapsedMilliseconds
         # A snapshot that already took a while means the PC is paged out and slow.
         # Adding the optional sweeps on top of it made one measured tick 3 s, which
@@ -2971,7 +2997,7 @@ while ($true) {
         # ---- the program in front is never under one of the guardian's limits.
         # A program stepped down while it was in the background used to stay
         # stepped down after you switched to it, until the processor got busy.
-        $fr = Front-Name $procs
+        $fr = $script:tickFront
         if ($fr[1] -and (Release-Program $fr[1] $procs) -gt 0 -and ($now - $script:lastLift).TotalSeconds -ge 60) {
             $script:lastLift = $now       # at most one line a minute: switching windows is not news
             Write-Log "$($fr[1]) came to the front: its limits were lifted"
@@ -3140,7 +3166,7 @@ while ($true) {
             foreach ($m in $lowered, $throttled, $bgMode, $affSet) { foreach ($k in $m.Keys) { $held[$k] = $true } }
             $heldText = if ($held.Count -eq 0) { 'nothing' } elseif ($held.Count -eq 1) { '1 program' } else { "$($held.Count) programs" }
             $tip = "PotatoGuard: $state`nMemory: $avail MB free, commit $commit%`nProcessor: $cpu%`nHeld back: $heldText"
-            $big = @(Top-Users $procs)
+            $big = $script:tickTopUsers
             if ($big.Count -gt 0) { $tip += "`nBiggest: $($big[0].Name) $($big[0].MB) MB" }
             Set-TrayText $tip
         }
@@ -3192,7 +3218,10 @@ while ($true) {
                 $why = "pointer measured lagging: $($pw[1]) of $($pw[0]) moves 100 ms+ late, worst $($pw[2]) ms"
                 Rescue-Pointer $procs $why
                 # FR-45: go straight to the stronger fix once it has proved itself.
-                if ($script:ptrLagRun -eq 1 -and (Test-PreferLiftAll $script:brain.fix['pointer rescue'] $script:brain.fix['lift every limit'])) { $script:ptrLagRun = 2 }
+                # Use ContainsKey to avoid auto-vivifying empty entries in brain.fix
+                $ptrFix = if ($script:brain.fix.ContainsKey('pointer rescue')) { $script:brain.fix['pointer rescue'] } else { @{} }
+                $allFix = if ($script:brain.fix.ContainsKey('lift every limit')) { $script:brain.fix['lift every limit'] } else { @{} }
+                if ($script:ptrLagRun -eq 1 -and (Test-PreferLiftAll $ptrFix $allFix)) { $script:ptrLagRun = 2 }
                 if ($script:ptrLagRun -eq 1) { Register-Fix 'pointer rescue' }
                 if ($script:ptrLagRun -eq 2) { Register-Fix 'lift every limit' }
                 if ($script:ptrLagRun -ge 2) {
@@ -3211,7 +3240,7 @@ while ($true) {
         $lagW = 0
         if (($pv -eq 'lag') -or (Test-UiSlow $fLag)) { $lagW = 1 }
         if ($stallNow -or ($pv -eq 'lag' -and $pw[2] -ge 500)) { $lagW = 2 }
-        $fnNow = (Front-Name $procs)[1]
+        $fnNow = $script:tickFront[1]
         try { Update-Brain $procs ([PCG]::IdleSeconds()) $lagW ($pv -eq 'lag') $cpu $avail $commit $total $fnNow $tickSec } catch {}
         $script:lastTick = Get-Date
 
@@ -3261,7 +3290,7 @@ while ($true) {
         }
         if (-not $script:shortage -and (Get-ShortageVerdict $script:passes $now $script:pressureSince)) {
             $script:shortage = $true
-            $top = (Top-Users $procs | ForEach-Object { "$($_.Name) $($_.MB) MB" }) -join ', '
+            $top = ($script:tickTopUsers | ForEach-Object { "$($_.Name) $($_.MB) MB" }) -join ', '
             Write-Journal 'shortage' "programs need more memory than this PC has; releasing more would only churn the disk; top: $top"
             Write-Log "memory shortage: releases are futile, holding back; top: $top"
             $c = Close-IdleHelpers $procs
@@ -3271,8 +3300,8 @@ while ($true) {
             $gap = $gap * 4
             if (($now - $script:lastShortNotice).TotalMinutes -ge 15) {
                 $script:lastShortNotice = $now
-                $front = (Front-Name $procs)[1]
-                $big = @(Top-Users $procs | Where-Object { $_.Name -ne $front } | Select-Object -First 2)
+                $front = $script:tickFront[1]
+                $big = @($script:tickTopUsers | Where-Object { $_.Name -ne $front } | Select-Object -First 2)
                 $what = ($big | ForEach-Object { "$($_.Name) (gives back about $($_.MB) MB)" }) -join ' or '
                 Show-Notice 'This PC needs more memory than it has' "Releasing more would only make it slower. To stop the lag, close $what, or close tabs and windows you are not using."
                 $lastWarn = $now
@@ -3311,7 +3340,7 @@ while ($true) {
         elseif ($memLow.Count -gt 0 -and ($now - $lastPressure).TotalSeconds -ge 120) { Restore-MemPriority $procs }
 
         if (($critical -or $emergency) -and ($now - $lastWarn).TotalMinutes -ge 8) {
-            $top = (Top-Users $procs | ForEach-Object { "$($_.Name) $($_.MB) MB" }) -join ', '
+            $top = ($script:tickTopUsers | ForEach-Object { "$($_.Name) $($_.MB) MB" }) -join ', '
             Show-Notice 'Memory is almost full' "Close something you are not using to avoid a freeze. Biggest: $top"
             Write-Log "memory critical: notice shown; biggest: $top"
             $lastWarn = $now
