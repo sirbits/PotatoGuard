@@ -178,7 +178,7 @@ powershell -ExecutionPolicy Bypass -File install\install.ps1
 
 ## What it does
 
-The live guardian runs as you, from sign-in, and never needs administrator rights. It is plain PowerShell: no service of its own, no telemetry, and nothing about your PC leaves it. Its only contact with the internet is the update check described under <a href="#updates">Updates</a>.
+The live guardian starts at sign-in with administrator rights, so it can also release memory held by Windows' own services. It is plain PowerShell: no service of its own, no telemetry, and nothing about your PC leaves it. Its only contact with the internet is the update check described under <a href="#updates">Updates</a>.
 
 ### Before a freeze
 

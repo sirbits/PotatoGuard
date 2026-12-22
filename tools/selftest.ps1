@@ -99,6 +99,16 @@ $exeForced = Join-Path $temp ($probeForced + '.exe')
 $exePolite = Join-Path $temp ($probePolite + '.exe')
 $log = Join-Path $temp 'pg-selftest-guardian.log'
 $journal = Join-Path $temp 'pg-selftest-journal.log'
+# The guardian's other data files live beside its log: send them to the temp
+# folder too, so the self-test never reads or writes ProgramData. Initialize-Tray
+# and Write-Journal read these by name, so they must exist before it runs.
+$selftestData = Join-Path $temp 'pg-selftest-data'
+$dir = $selftestData
+$manualFile = Join-Path $selftestData 'manual-updates'
+$reportFile = Join-Path $selftestData 'report.txt'
+$learnedFile = Join-Path $selftestData 'learned.txt'
+$adminPending = Join-Path $selftestData 'admin-pending.txt'
+$brainFile = Join-Path $selftestData 'brain.json'
 
 if (-not (Test-Path $guardian)) { Write-Host "guardian.ps1 not found next to selftest.ps1"; exit 2 }
 $vLine = (Select-String -Path $guardian -Pattern '^\$VERSION\s*=' | Select-Object -First 1).Line
@@ -181,6 +191,17 @@ static class Prog
     $fns = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)
     foreach ($f in $fns) { . ([scriptblock]::Create($f.Extent.Text)) }
     Check "guardian functions load from source ($($fns.Count) functions)" ($fns.Count -gt 20) "too few functions"
+    # [PCG] is the C# helper compiled at the top of guardian.ps1, not a function:
+    # without it Restart-Stuck fails with "Unable to find type [PCG]".
+    $pcgNode = $ast.Find({ param($n)
+        $n -is [System.Management.Automation.Language.AssignmentStatementAst] -and
+        $n.Left -is [System.Management.Automation.Language.VariableExpressionAst] -and
+        $n.Left.VariablePath.UserPath -eq 'pcgSource' }, $true)
+    if (-not $pcgNode) { throw "pcgSource was not found in guardian.ps1" }
+    $pcgText = $pcgNode.Right.Expression.Value   # here-string: CommandExpression -> StringConstantExpression
+    if (-not $pcgText) { throw "pcgSource here-string is empty" }
+    if (-not ('PCG' -as [type])) { Add-Type -TypeDefinition $pcgText -ReferencedAssemblies 'System.dll' }
+    Check "guardian C# helper compiles ([PCG])" ([bool]('PCG' -as [type]))
 
     Add-Type -AssemblyName System.Windows.Forms | Out-Null
     Initialize-Tray
@@ -268,6 +289,7 @@ finally {
                      (Join-Path $temp ($probeForced + '.cs')),
                      (Join-Path $temp ($probePolite + '.cs')),
                      $log, $journal -Force -ErrorAction SilentlyContinue
+        if (Test-Path $selftestData) { Remove-Item $selftestData -Recurse -Force -ErrorAction SilentlyContinue }
     } else {
         Write-Host ""
         Write-Host "kept: $exeForced $exePolite $log $journal"

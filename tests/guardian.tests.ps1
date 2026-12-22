@@ -383,6 +383,74 @@ Check 'FR-55: the guardian leaves on a stop request newer than its start' ($gTex
 Check 'FR-55: the guardian writes running.txt with its version' ($gText.Contains('"$PID $VERSION"'))
 Check 'FR-54: the rescue ladder releases nothing in a shortage while you are present' ($gText.Contains('$script:shortage -and -not $plan.deep'))
 
+# ---- FR-44..47: the learning step runs on every tick ------------------------
+# 1.9.3 throttled Update-Brain to one heavy pass every 10 s and returned early
+# on every other tick, so lag felt between heavy passes was never recorded.
+Write-Host '  learning every tick'
+. ([scriptblock]::Create((Get-FunctionsText $guardian @('New-Brain', 'Register-Fix', 'Get-LikelyCause', 'Get-StateKey',
+    'Test-StateRisky', 'Get-LagFeatures', 'Get-LagProbability', 'Step-Model', 'Test-ModelWarns', 'Update-Brain'))))
+function Write-Log($text) { }
+$script:brain = New-Brain
+$script:gentle = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+$script:lagAt = [datetime]::MinValue
+$script:pendingFix = New-Object System.Collections.ArrayList
+$script:sigQueue = New-Object 'System.Collections.Generic.Queue[object]'
+$script:sigAt = [datetime]::MinValue
+$script:predictUntil = [datetime]::MinValue
+$script:predictLogAt = [datetime]::MinValue
+$script:brainStats = @{ trims = 0; calms = 0 }
+$script:modelQueue = New-Object 'System.Collections.Generic.Queue[object]'
+$script:modelAt = [datetime]::MinValue
+$script:heldAt = @{}
+$script:prevHeld = @{}
+$script:lagP = 0.0
+$stats = @{ trims = 0; calms = 0; freedMB = 0 }
+$lowered = @{}; $throttled = @{}; $ecoSet = @{}; $affSet = @{}
+$procs = @{}
+
+Update-Brain $procs 0 1 $false 40 1200 60 8000 'editor' 1
+$t1 = $script:lagAt
+Check 'FR-44: a lag tick records when lag was felt' ($t1 -ne [datetime]::MinValue)
+Start-Sleep -Milliseconds 20
+Update-Brain $procs 0 1 $false 40 1200 60 8000 'editor' 1
+Check 'FR-44: lag on the very next tick is recorded too' ($script:lagAt -gt $t1) "still $($script:lagAt.ToString('HH:mm:ss.fff'))"
+
+$mark = Get-Date
+$script:lagAt = $mark.AddMinutes(-5)
+[void]$script:pendingFix.Add(@{ name = 'release memory'; at = $mark.AddSeconds(-15) })
+Update-Brain $procs 0 0 $false 40 1200 60 8000 'editor' 1
+$fx = $script:brain.fix['release memory']
+Check 'FR-45: a fix followed by no lag is scored ok' `
+    ($script:brain.fix.ContainsKey('release memory') -and [double]$fx.ok -eq 1 -and [double]$fx.bad -eq 0)
+[void]$script:pendingFix.Add(@{ name = 'pointer rescue'; at = (Get-Date).AddSeconds(-15) })
+Update-Brain $procs 0 1 $false 40 1200 60 8000 'editor' 1
+$fx = $script:brain.fix['pointer rescue']
+Check 'FR-45: a fix followed by lag is scored bad' `
+    ($script:brain.fix.ContainsKey('pointer rescue') -and [double]$fx.bad -eq 1 -and [double]$fx.ok -eq 0)
+
+$script:brain = New-Brain
+Update-Brain $procs 0 0 $false 40 1200 60 8000 'editor' 8
+Update-Brain $procs 0 0 $false 40 1200 60 8000 'editor' 8
+Check 'FR-47: time in front is counted on every tick' ([double]$script:brain.fav['editor'] -eq 16) "$($script:brain.fav['editor'])"
+
+$script:brain = New-Brain
+Update-Brain $procs 0 0 $false 40 1200 60 8000 'editor' 1
+$n1 = [double]$script:brain.cpuN[8]
+Update-Brain $procs 0 0 $false 40 1200 60 8000 'editor' 1
+Check 'FR-44: every tick adds a processor sample' ($n1 -eq 1 -and [double]$script:brain.cpuN[8] -eq 2)
+
+$script:brain = New-Brain
+$script:prevHeld = @{}; $script:heldAt = @{}
+$procs = @{ 4242 = [pscustomobject]@{ Name = 'archiver' }; 5151 = [pscustomobject]@{ Name = 'editor' } }
+$lowered = @{ 4242 = 'Normal' }
+Update-Brain $procs 0 0 $false 40 1200 60 8000 'editor' 1
+Update-Brain $procs 0 1 $false 40 1200 60 8000 'editor' 1
+$bl = $script:brain.blame['archiver']
+Check 'FR-46: held programs are blamed on every tick' `
+    ($script:brain.blame.ContainsKey('archiver') -and [double]$bl.busy -eq 2 -and [double]$bl.lag -eq 1) "busy=$($bl.busy) lag=$($bl.lag)"
+Check 'a failed tray build clears the menu items with the disposed tray' `
+    ($gText.Contains('$script:miRestart = $null') -and $gText.Contains('$script:miAuto = $null'))
+
 Write-Host ''
 if ($script:failed -gt 0) {
     Write-Host ("$($script:failed) of $($script:checks) checks failed") -ForegroundColor Red

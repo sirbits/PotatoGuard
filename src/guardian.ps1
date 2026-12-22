@@ -1,4 +1,4 @@
-# PotatoGuard 1.9.3 - self-healing, maximum-aggression mode.
+# PotatoGuard 1.9.4 - self-healing, maximum-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -102,7 +102,7 @@ param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then ex
 # Documents, which any program running as the user can write.
 $env:PSModulePath = (Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\Modules') + ';' + (Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules')
 
-$VERSION = '1.9.3'
+$VERSION = '1.9.4'
 # When releases are signed, put the signing certificate's thumbprint here and a
 # setup that is not signed by it is refused (FR-33). See tools\make-installer.ps1
 # -CertThumbprint. Empty: releases are not signed, and the published size and
@@ -700,9 +700,17 @@ function Initialize-Tray {
         $script:tray.Text = "PotatoGuard $VERSION"
         $script:tray.Visible = $true
     } catch {
-        # Leave nothing half-built: a later call may then succeed.
+        # Leave nothing half-built: a later call may then succeed. The menu items
+        # go with the disposed tray, or Offer-Restart/Set-TrayText would keep
+        # poking items that are no longer on any menu.
         try { if ($script:tray) { $script:tray.Dispose() } } catch {}
         $script:tray = $null
+        $script:miRestart = $null
+        $script:miUpdate = $null
+        $script:miRelief = $null
+        $script:miAdmin = $null
+        $script:miAuto = $null
+        $script:restartTarget = $null
     }
 }
 
@@ -1463,7 +1471,7 @@ function Get-Blame($busy, $lag, $baseRate) {
     if ([double]$busy -lt 5) { return 0 }
     return ([double]$lag / [double]$busy) - $baseRate
 }
-# FR-47: the programs you keep in front: 30+ minutes (fading), top five.
+# FR-47: the programs you keep in front: 15+ minutes (fading), top five.
 function Get-Favourites($fav) {
     return @($fav.GetEnumerator() | Where-Object { [double]$_.Value -ge 900 } |
         Sort-Object { [double]$_.Value } -Descending | Select-Object -First 5 | ForEach-Object { $_.Key })
@@ -1528,37 +1536,15 @@ $script:modelAt = [datetime]::MinValue
 $script:heldAt = @{}
 $script:prevHeld = @{}
 $script:lagP = 0.0
-$script:lastBrainUpdate = [datetime]::MinValue
 
 # $lagW: 0 none, 1 lag, 2 strong lag (a frozen pointer or a stall) counted twice.
 # 1.9: present means input within 10 s (was 5); time in front counts within 60 s.
-# Throttled to ~10s intervals to keep tick budget low (PB-4, PB-1).
+# Every tick runs the whole learning step: 1.9.3's 10 s throttle dropped lag
+# events that landed between heavy ticks, so lagAt, fix scores and fav time
+# went wrong. It is cheap without the throttle because the blame counters are
+# updated in place instead of through Add-Count (13 ms -> 0.6 ms per tick).
 function Update-Brain($procs, $idleSec, $lagW, $ptrLag, $cpu, $free, $commit, $total, $frontName, $tickSec) {
-    $now = Get-Date
-    # Throttle: only do heavy learning work every ~10 seconds.
-    # Light work (pendingFix, heldAt tracking) still runs every tick.
-    $doHeavy = ($now - $script:lastBrainUpdate).TotalSeconds -ge 10
-    if (-not $doHeavy) {
-        # Light path: process pendingFix and heldAt only
-        for ($i = $script:pendingFix.Count - 1; $i -ge 0; $i--) {
-            $f = $script:pendingFix[$i]
-            if (($now - $f.at).TotalSeconds -lt 10) { continue }
-            $field = if ($script:lagAt -gt $f.at.AddSeconds(2)) { 'bad' } else { 'ok' }
-            Add-Count $script:brain.fix $f.name $field
-            $script:pendingFix.RemoveAt($i)
-        }
-        $held = @{}
-        foreach ($m in $lowered, $throttled, $ecoSet, $affSet) {
-            foreach ($id in $m.Keys) { if ($procs.ContainsKey($id) -and $procs[$id].Name) { $held[$procs[$id].Name] = $true } }
-        }
-        foreach ($n in $held.Keys) { if (-not $script:prevHeld.ContainsKey($n)) { $script:heldAt[$n] = $now } }
-        foreach ($n in @($script:heldAt.Keys)) { if (-not $held.ContainsKey($n)) { $script:heldAt.Remove($n) } }
-        $script:prevHeld = $held
-        return
-    }
-    $script:lastBrainUpdate = $now
-
-    $b = $script:brain
+    $b = $script:brain; $now = Get-Date
     $lagNow = $lagW -gt 0
     $present = $idleSec -le 10
     if ($lagNow) { $script:lagAt = $now }
@@ -1567,8 +1553,15 @@ function Update-Brain($procs, $idleSec, $lagW, $ptrLag, $cpu, $free, $commit, $t
         if ($stats.calms -gt $script:brainStats.calms) { Register-Fix 'step down background' }
     }
     $script:brainStats.trims = $stats.trims; $script:brainStats.calms = $stats.calms
-
-    # Heavy path: full learning update
+    for ($i = $script:pendingFix.Count - 1; $i -ge 0; $i--) {
+        $f = $script:pendingFix[$i]
+        if (($now - $f.at).TotalSeconds -lt 10) { continue }
+        $field = if ($script:lagAt -gt $f.at.AddSeconds(2)) { 'bad' } else { 'ok' }
+        if (-not $b.fix.ContainsKey($f.name)) { $b.fix[$f.name] = @{ ok = 0.0; bad = 0.0 } }
+        $b.fix[$f.name][$field] = [double]$b.fix[$f.name][$field] + 1
+        $script:pendingFix.RemoveAt($i)
+    }
+    # who is held back now, and since when (FR-51)
     $held = @{}
     foreach ($m in $lowered, $throttled, $ecoSet, $affSet) {
         foreach ($id in $m.Keys) { if ($procs.ContainsKey($id) -and $procs[$id].Name) { $held[$procs[$id].Name] = $true } }
@@ -1576,14 +1569,15 @@ function Update-Brain($procs, $idleSec, $lagW, $ptrLag, $cpu, $free, $commit, $t
     foreach ($n in $held.Keys) { if (-not $script:prevHeld.ContainsKey($n)) { $script:heldAt[$n] = $now } }
     foreach ($n in @($script:heldAt.Keys)) { if (-not $held.ContainsKey($n)) { $script:heldAt.Remove($n) } }
     $script:prevHeld = $held
-
     $explained = $false
     if ($ptrLag) {
         $c = Get-LikelyCause $script:heldAt $now
         if ($c) {
-            $explained = $true
+            $explained = $true      # the lag has a named cause: bystanders are not blamed for it
             $b.cause[$c] = [double]$b.cause[$c] + 1
-            Add-Count $b.blame $c 'busy' 3; Add-Count $b.blame $c 'lag' 3
+            if (-not $b.blame.ContainsKey($c)) { $b.blame[$c] = @{ busy = 0.0; lag = 0.0 } }
+            $b.blame[$c].busy = [double]$b.blame[$c].busy + 3
+            $b.blame[$c].lag = [double]$b.blame[$c].lag + 3
             $secs = [int]($now - $script:heldAt[$c]).TotalSeconds
             Write-Log "pointer lag began $secs s after $c was held back: $c is the likely cause ($([int]$b.cause[$c]) times)"
             $script:heldAt.Remove($c)
@@ -1594,6 +1588,7 @@ function Update-Brain($procs, $idleSec, $lagW, $ptrLag, $cpu, $free, $commit, $t
         }
     }
     if ($frontName -and $idleSec -lt 60) { $b.fav[$frontName] = [double]$b.fav[$frontName] + $tickSec }
+    # FR-50: features now; the label comes 30 s later
     $freeFrac = if ($total -gt 0) { $free / $total } else { 0.5 }
     $recent = if (($now - $script:lagAt).TotalSeconds -le 60 -and -not $lagNow) { 1 } else { 0 }
     $x = Get-LagFeatures $cpu $freeFrac $commit $held.Count $now.Hour $recent
@@ -1609,16 +1604,30 @@ function Update-Brain($procs, $idleSec, $lagW, $ptrLag, $cpu, $free, $commit, $t
         $script:modelAt = $now
         $script:modelQueue.Enqueue(@{ at = $now; x = $x; y = $(if ($lagNow) { 1 } else { 0 }) })
     }
+    # FR-44 (a strong lag counts twice)
     $ci = [math]::Min(20, [math]::Max(0, [int][math]::Floor($cpu / 5)))
     $fi = [math]::Min(40, [math]::Max(0, [int][math]::Floor($free / 100)))
     $wgt = [math]::Max(1, $lagW)
     $b.cpuN[$ci] += $wgt; $b.freeN[$fi] += $wgt
     if ($lagNow) { $b.cpuL[$ci] += $wgt; $b.freeL[$fi] += $wgt }
-    if (-not $explained) { foreach ($n in $held.Keys) { Add-Count $b.blame $n 'busy' $wgt; if ($lagNow) { Add-Count $b.blame $n 'lag' $wgt } } }
+    if (-not $explained) {
+        # In place, not through Add-Count: 20 held programs at 0.35 ms a call
+        # was the whole 10 s throttle's reason to exist.
+        foreach ($n in $held.Keys) {
+            if (-not $b.blame.ContainsKey($n)) { $b.blame[$n] = @{ busy = 0.0; lag = 0.0 } }
+            $bl = $b.blame[$n]
+            $bl.busy = [double]$bl.busy + $wgt
+            if ($lagNow) { $bl.lag = [double]$bl.lag + $wgt }
+        }
+    }
+    # FR-48
     if ($lagNow) { foreach ($e in $script:sigQueue) { if (($now - $e.at).TotalSeconds -le 60) { $e.hit = $true } } }
     while ($script:sigQueue.Count -gt 0 -and ($now - $script:sigQueue.Peek().at).TotalSeconds -gt 60) {
         $e = $script:sigQueue.Dequeue()
-        Add-Count $b.sig $e.key 'n'; if ($e.hit) { Add-Count $b.sig $e.key 'hit' }
+        if (-not $b.sig.ContainsKey($e.key)) { $b.sig[$e.key] = @{ n = 0.0; hit = 0.0 } }
+        $sg = $b.sig[$e.key]
+        $sg.n = [double]$sg.n + 1
+        if ($e.hit) { $sg.hit = [double]$sg.hit + 1 }
     }
     $key = Get-StateKey $cpu $free $frontName
     if (($now - $script:sigAt).TotalSeconds -ge 10) {

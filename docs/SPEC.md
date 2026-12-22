@@ -1,6 +1,6 @@
 ﻿# PotatoGuard - Specification
 
-**Version:** 1.9.3
+**Version:** 1.9.4
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -55,7 +55,7 @@ requirement is checked.
 
 | File | Role | Privilege |
 | --- | --- | --- |
-| `guardian.ps1` | Always-on guardian: prediction, relief, rescue ladder, shell self-heal. `-Rescue` runs one emergency pass and exits. | User |
+| `guardian.ps1` | Always-on guardian: prediction, relief, rescue ladder, shell self-heal. `-Rescue` runs one emergency pass and exits. | Elevated at sign-in (`RunLevel Highest`, FR-58); normal rights in a `-NoAdminPart` install |
 | `watchdog.ps1` + `watchdog.vbs` | Restarts the guardian if its heartbeat goes stale (guardian hung or died). | User (scheduled) |
 | `start.vbs` | Starts the guardian with no console window. | User |
 | `rescue.vbs` | One-shot rescue launcher (no window) for a PC that is lagging now. | User |
@@ -857,7 +857,7 @@ The setup package is flat: every file is unpacked side by side.
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **1.9.3**.
+a changelog entry. Current: **1.9.4**.
 
 ## 11. Backlog
 

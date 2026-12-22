@@ -1,5 +1,24 @@
 # Changelog
 
+## 1.9.4 - 2026-12-22
+
+- **Learning runs on every tick again.** 1.9.3's 10 s throttle skipped the whole
+  learning step between heavy passes: lag felt on a throttled tick was never
+  recorded, so fix scores (FR-45), the learning model's 5 s samples and states
+  (FR-48, FR-50), time in front (FR-47) and processor/free-memory samples
+  (FR-44) missed up to 9 of every 10 ticks. The throttle is gone; the cost it
+  was hiding is removed instead (the blame counters are updated in place:
+  13 ms -> 0.6 ms a tick).
+- **The tray self-test runs again.** `tools\selftest.ps1` now compiles the
+  guardian's C# helper and points its data files at a temp folder, instead of
+  failing on `[PCG]` and the real ProgramData paths.
+- **A failed tray build leaves nothing half-built.** `Initialize-Tray` clears
+  the menu item references with the disposed tray, so `Offer-Restart` cannot
+  touch an item that is no longer on a menu.
+- **Docs match 1.9.2:** the live guardian runs elevated (FR-58) in the README
+  and the spec's architecture table, the administrator part carries the current
+  version, and the favourite-programme comment says 15+ minutes as FR-47 does.
+
 ## 1.9.3 - 2026-12-17
 
 - **Performance optimizations for low-end systems (4 cores, 8 GB RAM).** Per-tick CPU overhead reduced to meet PB-1 (≤120 ms) and PB-4 (idle CPU <1%): Front-Name and Top-Users now cached once per tick (saves 10+ native calls + repeated sorts); Update-Brain learning work throttled to every ~10 s instead of every tick; modelQueue and sigQueue switched from ArrayList to Queue<T> for O(1) Dequeue; Fade-Brain uses single-pass running sum; auto-vivification bug fixed in pointer-rescue fix table. All functionality preserved (FR-1–58, SR-1–14).
