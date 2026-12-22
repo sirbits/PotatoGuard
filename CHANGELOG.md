@@ -1,5 +1,37 @@
 # Changelog
 
+## 1.9.6 - 2026-12-22
+
+- **A repeat pointer lag stays with the program that caused it (FR-51).** Naming
+  a cause removed it from the held-at table, so the next lag of the same hold
+  blamed whichever other program had been held since — a bystander. While the
+  named cause is still held back (within 60 s of its last naming), further
+  pointer lags are counted against it, the log says the lag came again while it
+  is still held back, and once it is released the next lag names the program
+  actually held.
+- **A damaged `brain.json` no longer stops learning silently (FR-52).** One
+  non-numeric value (text, null, a list, NaN) threw inside `Update-Brain` on
+  every tick, so the learning step died for good at the next restart. Load now
+  drops only the damaged entry, resets damaged sample/weight arrays and `wn`
+  to their defaults, keeps the rest of the file, and sets a file that is not a
+  JSON object aside as `brain.json.bad`. Saves are written to a temporary file
+  and moved into place, so a crash mid-save keeps the last good file.
+- **The learning model sees the moment it is in (FR-50).** "Lag in the last
+  minute" excluded the tick the lag was felt on, so the model never learned
+  from the one moment it most needs; it now includes it.
+- **What PotatoGuard learned no longer lists a program twice (FR-49).** A
+  favourite is held back gently too, so it appeared under both "Held back
+  gently" and "Treated as yours"; the gentle line now excludes favourites,
+  both lines are sorted, and the favourites line says it is held back gently
+  and never trimmed except in an emergency.
+- **The tray's hint about learned causes counts efficiency mode.** A program
+  held only in efficiency mode was missing from the "held back" set used when
+  a pointer lag is explained; `ecoSet` is now included.
+- **Forget what was learned clears the named cause** (and the model's last
+  chance) so a fresh brain cannot blame a program from before the reset.
+- Comments corrected: the tight-memory trigger needs 8+ samples (not 20+) and
+  the culprit blame rate starts at 5 samples (not 10).
+
 ## 1.9.5 - 2026-12-22
 
 - **The installer elevates the protected administrator script (FR-58).** It

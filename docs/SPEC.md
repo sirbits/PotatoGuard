@@ -1,6 +1,6 @@
 ﻿# PotatoGuard - Specification
 
-**Version:** 1.9.5
+**Version:** 1.9.6
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -581,7 +581,8 @@ replaced.
 ### FR-50 - A small learning model
 A logistic regression of 8 weights, trained online without any library: from
 the processor, free memory share, commit, programs held back (up to 5), the
-hour (as a circle) and lag in the last minute, it gives the chance of lag in
+hour (as a circle) and lag in the last minute (including a lag felt on the
+current tick), it gives the chance of lag in
 the next 30 s. Every 5 s while present a moment is noted; 30 s later it is
 labelled (lag or not) and one gradient step is taken (rate 0.05, lag weighted
 4 times, light L2). After 150 moments, a 60%+ chance starts the FR-48 early
@@ -594,14 +595,25 @@ the first over 80% and the second under 20%.
 The guardian notes when each program starts being held back. Measured pointer
 lag (FR-43) within 60 s of that names the newest such program in the log as
 the likely cause, adds three lag samples to its blame, and from its second
-naming holds it back gently at once (FR-46). A lag with a named cause is not
-counted against the other programs held back at the time.
+naming holds it back gently at once (FR-46). While that named cause is still
+held back and no more than 60 s has passed since it was last named, a further
+pointer lag stays with it instead of blaming whichever other program was held
+next; the log then says the lag came again while it is still held back. Once
+the cause is released, the next lag names the newest program held before it.
+A lag with a named cause is not counted against the other programs held back
+at the time.
 **Acceptance:** `Get-LikelyCause` under test; a replay on a real `brain.json`
-names only the program held back just before the lag.
+names only the program held back just before the lag; a repeat lag while that
+program is still held names it again and clears nothing.
 
 ### FR-52 - The learning file is safe
-A `brain.json` that cannot be read is moved to `brain.json.bad`, logged, and
-learning starts again from nothing.
+`brain.json` is written to a temporary file and moved into place in one step,
+so a crash mid-save leaves the last good file. On load, a value that is not a
+finite number (text, null, true/false, a list, NaN) is dropped: the entry it
+belongs to (`fix`, `blame`, `sig`, `fav`, `cause`) is discarded, a damaged
+weight, sample, `wn` or `day` falls back to its default, and the rest of the
+file still loads. A file that cannot be parsed or is not a JSON object at all
+is moved to `brain.json.bad`, logged, and learning starts again from nothing.
 
 ### FR-53 - No release that only comes back
 A program that takes back most of what was released from it is in use, however
@@ -810,7 +822,7 @@ write `guardian.ps1` after install or after an elevated guardian start.
 | FR-56 | `Test-KeptYields`, `Step-KeptYield`, `$script:keptLow` |
 | FR-55 | `Test-GuardianBeat`, `Stop-Guardian`, `stop.request`, `running.txt` |
 | FR-53..54 | `Test-TookBack`, `Get-ShortageVerdict`, `$script:shortage` |
-| FR-50..52 | `Get-LagFeatures`, `Get-LagProbability`, `Step-Model`, `Test-ModelWarns`, `Get-LikelyCause`, `$script:heldAt`, `Load-Brain` recovery |
+| FR-50..52 | `Get-LagFeatures`, `Get-LagProbability`, `Step-Model`, `Test-ModelWarns`, `Get-LikelyCause`, `$script:heldAt`, `$script:lastCause`, `Get-BrainCount`, `Load-Brain`/`Save-Brain` recovery |
 | FR-42 | `$never` pointer path, `Test-PointerSafe`, `Test-PointerAtRisk`, `Rescue-Pointer`, pointer block in main loop |
 | FR-12 | `param(-Rescue)`, `Invoke-Rescue`, `rescue.vbs` |
 | FR-13 | `Write-Journal` |
@@ -860,7 +872,7 @@ The setup package is flat: every file is unpacked side by side.
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **1.9.5**.
+a changelog entry. Current: **1.9.6**.
 
 ## 11. Backlog
 

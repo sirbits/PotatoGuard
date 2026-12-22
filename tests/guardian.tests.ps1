@@ -389,11 +389,13 @@ Check 'FR-54: the rescue ladder releases nothing in a shortage while you are pre
 # 1.9.3 throttled Update-Brain to one heavy pass every 10 s and returned early
 # on every other tick, so lag felt between heavy passes was never recorded.
 Write-Host '  learning every tick'
-. ([scriptblock]::Create((Get-FunctionsText $guardian @('New-Brain', 'Register-Fix', 'Get-LikelyCause', 'Get-StateKey',
-    'Test-StateRisky', 'Get-LagFeatures', 'Get-LagProbability', 'Step-Model', 'Test-ModelWarns', 'Update-Brain'))))
+. ([scriptblock]::Create((Get-FunctionsText $guardian @('New-Brain', 'ConvertTo-Table', 'Get-BrainCount', 'Load-Brain', 'Save-Brain',
+    'Register-Fix', 'Get-LikelyCause', 'Get-StateKey', 'Test-StateRisky', 'Get-LagFeatures', 'Get-LagProbability', 'Step-Model',
+    'Test-ModelWarns', 'Update-Brain', 'Get-BrainSummary'))))
 function Write-Log($text) { }
 $script:brain = New-Brain
 $script:gentle = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
+$script:favSet = New-Object 'System.Collections.Generic.HashSet[string]' ([System.StringComparer]::OrdinalIgnoreCase)
 $script:lagAt = [datetime]::MinValue
 $script:pendingFix = New-Object System.Collections.ArrayList
 $script:sigQueue = New-Object 'System.Collections.Generic.Queue[object]'
@@ -405,6 +407,8 @@ $script:modelQueue = New-Object 'System.Collections.Generic.Queue[object]'
 $script:modelAt = [datetime]::MinValue
 $script:heldAt = @{}
 $script:prevHeld = @{}
+$script:lastCause = ''
+$script:lastCauseAt = [datetime]::MinValue
 $script:lagP = 0.0
 $stats = @{ trims = 0; calms = 0; freedMB = 0 }
 $lowered = @{}; $throttled = @{}; $ecoSet = @{}; $affSet = @{}
@@ -450,6 +454,92 @@ Update-Brain $procs 0 1 $false 40 1200 60 8000 'editor' 1
 $bl = $script:brain.blame['archiver']
 Check 'FR-46: held programs are blamed on every tick' `
     ($script:brain.blame.ContainsKey('archiver') -and [double]$bl.busy -eq 2 -and [double]$bl.lag -eq 1) "busy=$($bl.busy) lag=$($bl.lag)"
+
+# FR-51: a repeat pointer lag while the same program is still held stays with it.
+$script:brain = New-Brain
+$script:gentle.Clear()
+$script:prevHeld = @{}; $script:heldAt = @{}; $script:lastCause = ''; $script:lastCauseAt = [datetime]::MinValue
+$procs = @{ 4242 = [pscustomobject]@{ Name = 'archiver' }; 5151 = [pscustomobject]@{ Name = 'helper' } }
+$lowered = @{ 4242 = 'Normal' }; $throttled = @{}; $ecoSet = @{}; $affSet = @{}
+Update-Brain $procs 0 0 $false 40 1200 60 8000 'editor' 1
+Update-Brain $procs 0 1 $true 40 1200 60 8000 'editor' 1
+Check 'FR-51: pointer lag names the program held just before it' ([double]$script:brain.cause['archiver'] -eq 1)
+$lowered[5151] = 'Normal'
+Update-Brain $procs 0 0 $false 40 1200 60 8000 'editor' 1
+Update-Brain $procs 0 1 $true 40 1200 60 8000 'editor' 1
+Check 'FR-51: a repeat pointer lag stays with the cause still held' `
+    ([double]$script:brain.cause['archiver'] -eq 2 -and [double]$script:brain.blame['helper'].lag -eq 0 -and
+     -not $script:gentle.Contains('helper') -and -not $script:brain.cause.ContainsKey('helper')) `
+    "archiver=$($script:brain.cause['archiver']) helper=$($script:brain.cause['helper'])"
+Check 'FR-51: a second naming holds the cause gently' ($script:gentle.Contains('archiver'))
+$lowered.Remove(4242)
+Update-Brain $procs 0 0 $false 40 1200 60 8000 'editor' 1
+Update-Brain $procs 0 1 $true 40 1200 60 8000 'editor' 1
+Check 'FR-51: once the cause is released the next lag names the program still held' ([double]$script:brain.cause['helper'] -eq 1)
+
+# FR-50: the model sees a lag tick as a recent-lag moment.
+$script:brain = New-Brain
+$script:modelQueue.Clear(); $script:modelAt = [datetime]::MinValue
+$procs = @{}; $lowered = @{}; $throttled = @{}; $ecoSet = @{}; $affSet = @{}
+Update-Brain $procs 0 1 $false 40 1200 60 8000 'editor' 1
+$mq = $script:modelQueue.ToArray()
+Check 'FR-50: a lag tick is a recent-lag moment in the model' `
+    ($mq.Count -eq 1 -and [double]$mq[0].x[7] -eq 1) "count=$($mq.Count)"
+
+# FR-52: the learning file survives damage.
+$tmpBrainDir = Join-Path ([IO.Path]::GetTempPath()) ('pgbrain-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $tmpBrainDir | Out-Null
+try {
+    $brainFile = Join-Path $tmpBrainDir 'brain.json'
+    $good = New-Brain
+    $good.cpuN[8] = 3.0; $good.fix['release memory'] = @{ ok = 2.0; bad = 1.0 }
+    $good.blame['archiver'] = @{ busy = 10.0; lag = 4.0 }
+    $good.cause['archiver'] = 2.0; $good.fav['editor'] = 1200.0; $good.wn = 40.0; $good.w[1] = 0.5
+    $script:brain = $good
+    Save-Brain
+    Check 'FR-52: Save-Brain writes the file and leaves no temp file behind' ((Test-Path $brainFile) -and -not (Test-Path ($brainFile + '.tmp')))
+    $script:brain = $null
+    Load-Brain
+    Check 'FR-52: a good brain file loads back intact' `
+        ([double]$script:brain.cpuN[8] -eq 3 -and [double]$script:brain.fix['release memory'].ok -eq 2 -and
+         [double]$script:brain.blame['archiver'].lag -eq 4 -and [double]$script:brain.cause['archiver'] -eq 2 -and
+         [double]$script:brain.fav['editor'] -eq 1200 -and [double]$script:brain.w[1] -eq 0.5 -and [double]$script:brain.wn -eq 40)
+    $j = Get-Content $brainFile -Raw | ConvertFrom-Json
+    $j.fix.'release memory'.ok = 'not a number'
+    $j.fix | Add-Member -NotePropertyName 'bad fix' -NotePropertyValue 'nonsense'
+    $j.blame.'archiver'.lag = $null
+    $j.cause.'archiver' = 'many'
+    $j.fav.'editor' = 'long'
+    $j.w = @('x', 1, 2, 3, 4, 5, 6, 7)
+    $j | ConvertTo-Json -Depth 5 | Set-Content -Path $brainFile -Encoding utf8
+    $script:brain = $null
+    Load-Brain
+    Check 'FR-52: a damaged entry is dropped and the rest loads' `
+        ($script:brain.fix.Count -eq 0 -and $script:brain.blame.Count -eq 0 -and $script:brain.cause.Count -eq 0 -and
+         $script:brain.fav.Count -eq 0 -and @($script:brain.w).Count -eq 8 -and [double]$script:brain.w[0] -eq 0.0 -and
+         [double]$script:brain.wn -eq 40)
+    $err = $false
+    try { Update-Brain @{} 0 0 $false 40 1200 60 8000 'editor' 1 } catch { $err = $true }
+    Check 'FR-52: the learning step runs on a cleaned brain' (-not $err)
+    Set-Content -Path $brainFile -Value '[1,2,3]'
+    $script:brain = $null
+    Load-Brain
+    Check 'FR-52: a file that is not a JSON object is set aside' ((Test-Path ($brainFile + '.bad')) -and [double]$script:brain.wn -eq 0)
+} finally { Remove-Item -LiteralPath $tmpBrainDir -Recurse -Force -ErrorAction SilentlyContinue }
+
+# FR-49: the plain-words summary lists a favourite once, as yours.
+$script:brain = New-Brain
+$script:gentle.Clear(); $script:favSet.Clear()
+[void]$script:gentle.Add('archiver'); [void]$script:gentle.Add('editor'); [void]$script:favSet.Add('editor')
+$TIGHT_FREE_BASE = 1600; $script:TIGHT_FREE = 1600; $script:cpuTrigger = 95
+$sumLines = @(Get-BrainSummary)
+$gLine = @($sumLines | Where-Object { $_ -like 'Held back gently*' })
+$fLine = @($sumLines | Where-Object { $_ -like 'Treated as yours*' })
+Check 'FR-49: a favourite is listed as yours, not as a lag culprit' `
+    ($gLine.Count -eq 1 -and $gLine[0].Contains('archiver') -and -not $gLine[0].Contains('editor') -and
+     $fLine.Count -eq 1 -and $fLine[0].Contains('editor')) ($sumLines -join ' | ')
+Check 'the tray counts efficiency-mode programs as held back' ($gText.Contains('foreach ($m in $lowered, $throttled, $ecoSet, $bgMode, $affSet)'))
+Check 'Forget clears the named cause too' ($gText.Contains("`$script:lastCause = ''; `$script:lastCauseAt = [datetime]::MinValue"))
 Check 'a failed tray build clears the menu items with the disposed tray' `
     ($gText.Contains('$script:miRestart = $null') -and $gText.Contains('$script:miAuto = $null'))
 Check 'a failed tray build clears the cached tooltip text' ($gText.Contains("`$script:trayText = ''"))

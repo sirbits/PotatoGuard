@@ -1,4 +1,4 @@
-# PotatoGuard 1.9.5 - self-healing, maximum-aggression mode.
+# PotatoGuard 1.9.6 - self-healing, maximum-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -102,7 +102,7 @@ param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then ex
 # Documents, which any program running as the user can write.
 $env:PSModulePath = (Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\Modules') + ';' + (Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules')
 
-$VERSION = '1.9.5'
+$VERSION = '1.9.6'
 # When releases are signed, put the signing certificate's thumbprint here and a
 # setup that is not signed by it is refused (FR-33). See tools\make-installer.ps1
 # -CertThumbprint. Empty: releases are not signed, and the published size and
@@ -667,6 +667,7 @@ function Initialize-Tray {
             $script:lagAt = [datetime]::MinValue; $script:predictUntil = [datetime]::MinValue
             $script:modelAt = [datetime]::MinValue; $script:sigAt = [datetime]::MinValue
             $script:heldAt = @{}; $script:prevHeld = @{}
+            $script:lastCause = ''; $script:lastCauseAt = [datetime]::MinValue; $script:lagP = 0.0
             Apply-Brain; Save-Brain
             Write-Log 'learning reset by the user: starting from nothing'
         })
@@ -1408,8 +1409,26 @@ function New-Brain {
 
 function ConvertTo-Table($o) {
     $h = @{}
-    if ($o) { foreach ($p in $o.PSObject.Properties) { $h[$p.Name] = $p.Value } }
+    if ($o -is [System.Collections.IDictionary]) { foreach ($k in @($o.Keys)) { $h[$k] = $o[$k] } }
+    elseif ($o -is [System.Management.Automation.PSCustomObject]) { foreach ($p in $o.PSObject.Properties) { $h[$p.Name] = $p.Value } }
     return $h
+}
+
+# FR-52: one finite number from brain.json, or $null when the value is not one.
+# A damaged entry is dropped at load; before this, one bad value threw inside
+# Update-Brain on every tick and the learning step silently stopped for good.
+function Get-BrainCount($v) {
+    if ($null -eq $v -or $v -is [bool] -or $v -is [array]) { return $null }
+    try {
+        if ($v -is [string]) {
+            $d = 0.0
+            if (-not [double]::TryParse($v, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$d)) { return $null }
+        } else {
+            $d = [double]$v
+        }
+    } catch { return $null }
+    if ([double]::IsNaN($d) -or [double]::IsInfinity($d)) { return $null }
+    return $d
 }
 
 function Load-Brain {
@@ -1417,18 +1436,42 @@ function Load-Brain {
     try {
         if (Test-Path $brainFile) {
             $j = Get-Content $brainFile -Raw | ConvertFrom-Json
+            if ($null -eq $j -or $j -isnot [System.Management.Automation.PSCustomObject]) { throw 'learning file is not a JSON object' }
             foreach ($k in 'cpuN', 'cpuL', 'freeN', 'freeL', 'w') {
-                $a = @($j.$k | ForEach-Object { [double]$_ })
+                $a = @()
+                foreach ($v in @($j.$k)) {
+                    $d = Get-BrainCount $v
+                    if ($null -eq $d) { $a = @(); break }
+                    $a += $d
+                }
                 if ($a.Count -eq $b[$k].Count) { $b[$k] = $a }
             }
             foreach ($k in 'fix', 'blame', 'sig') {
-                $t = ConvertTo-Table $j.$k
-                foreach ($n in @($t.Keys)) { $t[$n] = ConvertTo-Table $t[$n] }
+                $t = @{}
+                $raw = ConvertTo-Table $j.$k
+                $f1 = 'n'; $f2 = 'hit'
+                if ($k -eq 'fix') { $f1 = 'ok'; $f2 = 'bad' } elseif ($k -eq 'blame') { $f1 = 'busy'; $f2 = 'lag' }
+                foreach ($n in @($raw.Keys)) {
+                    if (-not "$n") { continue }
+                    $e = ConvertTo-Table $raw[$n]
+                    $a = Get-BrainCount $e[$f1]; $c = Get-BrainCount $e[$f2]
+                    if ($null -eq $a -or $null -eq $c) { continue }
+                    $entry = @{}; $entry[$f1] = $a; $entry[$f2] = $c
+                    $t["$n"] = $entry
+                }
                 $b[$k] = $t
             }
-            $b.fav = ConvertTo-Table $j.fav
-            $b.cause = ConvertTo-Table $j.cause
-            if ($j.wn) { $b.wn = [double]$j.wn }
+            foreach ($k in 'fav', 'cause') {
+                $t = @{}
+                $raw = ConvertTo-Table $j.$k
+                foreach ($n in @($raw.Keys)) {
+                    $d = Get-BrainCount $raw[$n]
+                    if ($null -ne $d -and "$n") { $t["$n"] = $d }
+                }
+                $b[$k] = $t
+            }
+            $d = Get-BrainCount $j.wn
+            if ($null -ne $d) { $b.wn = $d }
             if ($j.day) { $b.day = "$($j.day)" }
         }
     } catch {
@@ -1440,7 +1483,13 @@ function Load-Brain {
 }
 
 function Save-Brain {
-    try { $script:brain | ConvertTo-Json -Depth 4 -Compress | Set-Content -Path $brainFile -Encoding utf8 } catch {}
+    # Write beside the file and swap it in: a crash mid-write then leaves the
+    # last good brain.json instead of a cut-off one that Load-Brain discards.
+    try {
+        $tmp = $brainFile + '.tmp'
+        $script:brain | ConvertTo-Json -Depth 4 -Compress | Set-Content -Path $tmp -Encoding utf8
+        Move-Item -LiteralPath $tmp -Destination $brainFile -Force
+    } catch {}
 }
 
 # ---- pure rules, under test ----
@@ -1453,7 +1502,7 @@ function Get-LearnedCpuTrigger($n, $l, $default = 95) {
     return $default
 }
 # FR-44: the highest free-memory level (100 MB steps) where a quarter or more of
-# 20+ samples felt lag becomes the "tight" level. Never below the default and
+# 8+ samples felt lag becomes the "tight" level. Never below the default and
 # never above 1.5 times it.
 function Get-LearnedFreeTrigger($n, $l, $default) {
     for ($i = $n.Count - 1; $i -ge 0; $i--) {
@@ -1472,7 +1521,7 @@ function Test-PreferLiftAll($pointer, $all) {
     return (Get-FixScore $all.ok $all.bad) -ge ($p + 0.15)
 }
 # FR-46: how much more often lag follows while this program is held back than
-# on average. 0 until 10 samples.
+# on average. 0 until 5 samples.
 function Get-Blame($busy, $lag, $baseRate) {
     if ([double]$busy -lt 5) { return 0 }
     return ([double]$lag / [double]$busy) - $baseRate
@@ -1536,6 +1585,8 @@ $script:modelQueue = New-Object 'System.Collections.Generic.Queue[object]'
 $script:modelAt = [datetime]::MinValue
 $script:heldAt = @{}
 $script:prevHeld = @{}
+$script:lastCause = ''                  # FR-51: cause named on the previous pointer lag
+$script:lastCauseAt = [datetime]::MinValue
 $script:lagP = 0.0
 
 # $lagW: 0 none, 1 lag, 2 strong lag (a frozen pointer or a stall) counted twice.
@@ -1572,16 +1623,23 @@ function Update-Brain($procs, $idleSec, $lagW, $ptrLag, $cpu, $free, $commit, $t
     $script:prevHeld = $held
     $explained = $false
     if ($ptrLag) {
-        $c = Get-LikelyCause $script:heldAt $now
+        # FR-51: while a named cause is still held back, a repeat pointer lag
+        # belongs to it. Removing it from heldAt on the first naming (1.9.5 and
+        # earlier) made the next lag of the same hold name whichever other
+        # program happened to be held next, a bystander.
+        $c = $null
+        if ($script:lastCause -and $held.ContainsKey($script:lastCause) -and ($now - $script:lastCauseAt).TotalSeconds -le 60) { $c = $script:lastCause }
+        if (-not $c) { $c = Get-LikelyCause $script:heldAt $now }
         if ($c) {
             $explained = $true      # the lag has a named cause: bystanders are not blamed for it
+            $script:lastCause = $c; $script:lastCauseAt = $now
             $b.cause[$c] = [double]$b.cause[$c] + 1
             if (-not $b.blame.ContainsKey($c)) { $b.blame[$c] = @{ busy = 0.0; lag = 0.0 } }
             $b.blame[$c].busy = [double]$b.blame[$c].busy + 3
             $b.blame[$c].lag = [double]$b.blame[$c].lag + 3
             $secs = [int]($now - $script:heldAt[$c]).TotalSeconds
-            Write-Log "pointer lag began $secs s after $c was held back: $c is the likely cause ($([int]$b.cause[$c]) times)"
-            $script:heldAt.Remove($c)
+            if ($secs -le 60) { Write-Log "pointer lag began $secs s after $c was held back: $c is the likely cause ($([int]$b.cause[$c]) times)" }
+            else { Write-Log "pointer lag again while $c is still held back ($secs s after it started): $c is the likely cause ($([int]$b.cause[$c]) times)" }
             if ($b.cause[$c] -ge 2 -and -not $script:gentle.Contains($c)) {
                 [void]$script:gentle.Add($c)
                 Write-Log "learned: $c holds up the pointer when held back hard; it is held back gently from now on"
@@ -1591,7 +1649,9 @@ function Update-Brain($procs, $idleSec, $lagW, $ptrLag, $cpu, $free, $commit, $t
     if ($frontName -and $idleSec -lt 60) { $b.fav[$frontName] = [double]$b.fav[$frontName] + $tickSec }
     # FR-50: features now; the label comes 30 s later
     $freeFrac = if ($total -gt 0) { $free / $total } else { 0.5 }
-    $recent = if (($now - $script:lagAt).TotalSeconds -le 60 -and -not $lagNow) { 1 } else { 0 }
+    # FR-50: "lag in the last minute" includes the tick the lag is felt on;
+    # leaving that tick out taught the model the one moment it most needs.
+    $recent = if (($now - $script:lagAt).TotalSeconds -le 60) { 1 } else { 0 }
     $x = Get-LagFeatures $cpu $freeFrac $commit $held.Count $now.Hour $recent
     $script:lagP = Get-LagProbability $b.w $x
     if ($lagNow) { foreach ($e in $script:modelQueue) { if (($now - $e.at).TotalSeconds -le 30) { $e.y = 1 } } }
@@ -1691,8 +1751,13 @@ function Get-BrainSummary {
     $lines += if ($script:TIGHT_FREE -gt $TIGHT_FREE_BASE) { "Lag starts below about $($script:TIGHT_FREE) MB free here, so memory is freed from there (default $TIGHT_FREE_BASE MB)." } else { "Memory: freed from $TIGHT_FREE_BASE MB free (default; no earlier lag level proven)." }
     $fx = @($b.fix.GetEnumerator() | ForEach-Object { $t = [double]$_.Value.ok + [double]$_.Value.bad; if ($t -ge 3) { "$($_.Key) worked $([int](100 * [double]$_.Value.ok / $t))% of $([int]$t) times" } })
     if ($fx.Count) { $lines += 'Fixes: ' + ($fx -join '; ') + '.' }
-    if ($script:gentle.Count) { $lines += 'Held back gently (lag followed when held hard, or used most): ' + (@($script:gentle) -join ', ') + '.' }
-    if ($script:favSet.Count) { $lines += 'Treated as yours, never trimmed except in an emergency: ' + (@($script:favSet) -join ', ') + '.' }
+    if ($script:gentle.Count) {
+        # Favourites are held gently too (Apply-Brain adds them): list each
+        # program once, under the reason it is actually held.
+        $gentleOnly = @($script:gentle | Where-Object { -not $script:favSet.Contains($_) } | Sort-Object)
+        if ($gentleOnly.Count) { $lines += 'Held back gently (lag followed when held hard): ' + ($gentleOnly -join ', ') + '.' }
+    }
+    if ($script:favSet.Count) { $lines += 'Treated as yours (held back gently, never trimmed except in an emergency): ' + (@($script:favSet | Sort-Object) -join ', ') + '.' }
     $cz = @($b.cause.GetEnumerator() | Sort-Object { [double]$_.Value } -Descending | Select-Object -First 3 | ForEach-Object { "$($_.Key) ($([math]::Round([double]$_.Value)) times)" })
     if ($cz.Count) { $lines += 'Named as the cause of pointer lag: ' + ($cz -join ', ') + '.' }
     $lines += if ([double]$b.wn -ge 150) { "Prediction model: trained on $([int]$b.wn) moments; it acts on a 60%+ chance of lag in the next 30 s (now $([int](100 * $script:lagP))%)." } else { "Prediction model: still learning ($([int]$b.wn) of 150 moments)." }
@@ -3171,7 +3236,7 @@ while ($true) {
             elseif ($script:expect) { $state = 'calm, expecting a busy hour' }
             elseif ($cpu -ge $CPU_LOWER_AT) { $state = 'processor busy' }
             $held = @{}
-            foreach ($m in $lowered, $throttled, $bgMode, $affSet) { foreach ($k in $m.Keys) { $held[$k] = $true } }
+            foreach ($m in $lowered, $throttled, $ecoSet, $bgMode, $affSet) { foreach ($k in $m.Keys) { $held[$k] = $true } }
             $heldText = if ($held.Count -eq 0) { 'nothing' } elseif ($held.Count -eq 1) { '1 program' } else { "$($held.Count) programs" }
             $tip = "PotatoGuard: $state`nMemory: $avail MB free, commit $commit%`nProcessor: $cpu%`nHeld back: $heldText"
             $big = $script:tickTopUsers
