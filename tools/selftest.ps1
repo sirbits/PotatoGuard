@@ -99,9 +99,9 @@ $exeForced = Join-Path $temp ($probeForced + '.exe')
 $exePolite = Join-Path $temp ($probePolite + '.exe')
 $log = Join-Path $temp 'pg-selftest-guardian.log'
 $journal = Join-Path $temp 'pg-selftest-journal.log'
-# The guardian's other data files live beside its log: send them to the temp
+# The guardian's other data files live beside its log: point them at the temp
 # folder too, so the self-test never reads or writes ProgramData. Initialize-Tray
-# and Write-Journal read these by name, so they must exist before it runs.
+# and Write-Journal read these by name, so they must be set before it runs.
 $selftestData = Join-Path $temp 'pg-selftest-data'
 $dir = $selftestData
 $manualFile = Join-Path $selftestData 'manual-updates'

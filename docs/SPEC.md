@@ -1,6 +1,6 @@
 ﻿# PotatoGuard - Specification
 
-**Version:** 1.9.4
+**Version:** 1.9.5
 **Status:** implemented
 **License:** MIT
 **Purpose:** keep a Windows PC responsive, predict and prevent lag and
@@ -710,8 +710,11 @@ running as the user could therefore become administrator silently. Now:
   the installed guardian runs elevated, nothing is changed. On a PC without an
   elevated guardian it goes on and installs one that runs with normal rights;
 - updates are downloaded to `update\` inside the protected folder;
-- the tray's administrator items run only the copies in the protected folder
-  (`install-admin.ps1` and `guardian-admin.ps1` are installed there);
+- the installer and the tray's administrator items run only the copies in the
+  protected folder (`install-admin.ps1` and `guardian-admin.ps1` are installed
+  there; the installer elevates the protected `install-admin.ps1`, not the one
+  in the user-writable setup package); the start check covers every protected
+  script, not just the guardian;
 - the guardian sets its module path to the system folders only.
 **Acceptance:** `Test-AclOpen` under test: Users with Modify is open, Users with
 ReadAndExecute is not, a non-admin owner is open; live, a normal account cannot
@@ -857,7 +860,7 @@ The setup package is flat: every file is unpacked side by side.
 ## 10. Versioning
 
 Spec and code move together. A change in behaviour requires a spec change and
-a changelog entry. Current: **1.9.4**.
+a changelog entry. Current: **1.9.5**.
 
 ## 11. Backlog
 

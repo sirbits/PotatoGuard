@@ -10,7 +10,7 @@ $marker = Join-Path $dir 'no-update-pause'
 $weekend = Join-Path $dir 'updates-weekends'
 
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
-# Beside this script in the setup package, in src\ in the repository.
+# Beside this script in the protected folder, the setup package, or src\ in the repository.
 $source = Join-Path $PSScriptRoot 'guardian-admin.ps1'
 if (-not (Test-Path $source)) { $source = Join-Path $PSScriptRoot '..\src\guardian-admin.ps1' }
 Copy-Item $source $script -Force

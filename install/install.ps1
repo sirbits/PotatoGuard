@@ -6,8 +6,9 @@
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -NoAdminPart     only the live guardian, no service changes
 #   powershell -ExecutionPolicy Bypass -File install.ps1 -ManualUpdates   PotatoGuard updates wait for a click
 #
-# The live guardian is installed for the signed-in user and never needs administrator rights.
-# The admin part asks for administrator approval once.
+# The live guardian is installed for the signed-in user and now runs with
+# administrator rights (RunLevel Highest, FR-58); a normal-rights install falls
+# back to a limited per-user task. The admin part asks for approval once, here.
 #
 # Two safety rules this installer follows (FR-33):
 #   * the new files are staged and checked before the running guardian is
@@ -169,7 +170,7 @@ function Get-AclRules($path) {
 }
 function Test-GuardianDirOpen($dir) {
     if (Test-AclOpen @(Get-AclRules $dir)) { return $true }
-    foreach ($f in 'guardian.ps1', 'start.vbs', 'system-relief.ps1') {
+    foreach ($f in 'guardian.ps1', 'start.vbs', 'rescue.vbs', 'watchdog.ps1', 'watchdog.vbs', 'system-relief.ps1', 'install-admin.ps1', 'guardian-admin.ps1') {
         $p = Join-Path $dir $f
         if ((Test-Path $p) -and (Test-AclOpen @(Get-AclRules $p))) { return $true }
     }
@@ -304,7 +305,7 @@ if (-not (Test-GuardianBeat $beat $startedAt 120 $newVersion)) {
         Start-ScheduledTask -TaskName $task
         $rolledBack = $true
     } else {
-        "The guardian did not report a heartbeat within 60 seconds. Log: $dir\guardian.log"
+        "The guardian did not report a heartbeat within 120 seconds. Log: $dir\guardian.log"
         exit 1
     }
 } else {
@@ -362,7 +363,10 @@ if ($NoAdminPart) {
 }
 '>> [5/5] Applying the service changes'
 Remove-Item -LiteralPath $pending -Force -ErrorAction SilentlyContinue
-$adminArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $here 'install-admin.ps1')`""
+# FR-58: run the copy that was just placed in the protected folder, not the
+# one in the user-writable setup package: it copies guardian-admin.ps1 from
+# beside itself and registers that as SYSTEM.
+$adminArgs = "-NoProfile -ExecutionPolicy Bypass -File `"$(Join-Path $dir 'install-admin.ps1')`""
 if ($NoUpdatePause) { $adminArgs += ' -NoUpdatePause' }
 if ($WeekendUpdates) { $adminArgs += ' -WeekendUpdates' }
 try {

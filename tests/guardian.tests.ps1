@@ -334,11 +334,13 @@ Check 'FR-58: Users who may only add files is open' (Test-AclOpen @(@{ sid = 'S-
 Check 'FR-58: Users with ReadAndExecute is closed' (-not (Test-AclOpen @(@{ sid = 'S-1-5-32-545'; rights = 'ReadAndExecute, Synchronize'; allow = $true }), @{ sid = 'S-1-5-32-544'; rights = 'FullControl'; allow = $true }))
 Check 'FR-58: a deny rule never opens' (-not (Test-AclOpen @(@{ sid = 'S-1-1-0'; rights = 'FullControl'; allow = $false })))
 Check 'FR-58: updates are downloaded into the protected folder' ($gText.Contains("`$dirU = Join-Path `$dir 'update'"))
-Check 'FR-58: the tray runs only the protected install-admin copy' (-not $gText.Contains("Join-Path `$setupDir 'install-admin.ps1'"))
+Check 'FR-58: the tray runs only the protected install-admin copy' ($gText.Contains("`$file = Join-Path `$PSScriptRoot 'install-admin.ps1'") -and -not $gText.Contains('$setupDir'))
+Check 'FR-58: the start check covers every protected script' ($gText.Contains("'watchdog.ps1', 'watchdog.vbs', 'system-relief.ps1', 'install-admin.ps1', 'guardian-admin.ps1'"))
 Check 'FR-58: the module path is the system folders only' ($gText.Contains('$env:PSModulePath = (Join-Path $env:windir'))
 $iText = [IO.File]::ReadAllText((Join-Path $root 'install\install.ps1'))
 Check 'FR-58: the installer asks for approval itself' ($iText.Contains('-NoElevate -ForUser') -and $iText.Contains('Protect-GuardianDir $dir'))
 Check 'FR-58: install-admin and guardian-admin are installed into the protected folder' ($iText.Contains("'install-admin.ps1', 'guardian-admin.ps1'"))
+Check 'FR-58: the installer runs the protected install-admin copy' ($iText.Contains("Join-Path `$dir 'install-admin.ps1'") -and -not $iText.Contains("Join-Path `$here 'install-admin.ps1'"))
 
 # ---- FR-57: touchpad revive (BL-12)
 . ([scriptblock]::Create((Get-FunctionsText $guardian @('ConvertFrom-RawDeviceName', 'Test-TouchpadRestart'))))
@@ -450,6 +452,8 @@ Check 'FR-46: held programs are blamed on every tick' `
     ($script:brain.blame.ContainsKey('archiver') -and [double]$bl.busy -eq 2 -and [double]$bl.lag -eq 1) "busy=$($bl.busy) lag=$($bl.lag)"
 Check 'a failed tray build clears the menu items with the disposed tray' `
     ($gText.Contains('$script:miRestart = $null') -and $gText.Contains('$script:miAuto = $null'))
+Check 'a failed tray build clears the cached tooltip text' ($gText.Contains("`$script:trayText = ''"))
+Check 'Forget clears queued samples as well as the brain' ($gText.Contains('$script:modelQueue.Clear()') -and $gText.Contains('$script:sigQueue.Clear()'))
 
 Write-Host ''
 if ($script:failed -gt 0) {

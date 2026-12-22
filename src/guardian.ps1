@@ -1,4 +1,4 @@
-# PotatoGuard 1.9.4 - self-healing, maximum-aggression mode.
+# PotatoGuard 1.9.5 - self-healing, maximum-aggression mode.
 #
 # Goal: no lag and no freezing on a low-memory / slow Windows PC. It predicts
 # pressure and acts BEFORE the PC runs out of memory or processor time, and it
@@ -102,7 +102,7 @@ param([switch]$Rescue)          # one-shot rescue: relieve a lagging PC, then ex
 # Documents, which any program running as the user can write.
 $env:PSModulePath = (Join-Path $env:windir 'System32\WindowsPowerShell\v1.0\Modules') + ';' + (Join-Path $env:ProgramFiles 'WindowsPowerShell\Modules')
 
-$VERSION = '1.9.4'
+$VERSION = '1.9.5'
 # When releases are signed, put the signing certificate's thumbprint here and a
 # setup that is not signed by it is refused (FR-33). See tools\make-installer.ps1
 # -CertThumbprint. Empty: releases are not signed, and the published size and
@@ -662,7 +662,12 @@ function Initialize-Tray {
         })
         $miForget = $menu.Items.Add('Forget what was learned')
         $miForget.Add_Click({
-            $script:brain = New-Brain; Apply-Brain; Save-Brain
+            $script:brain = New-Brain
+            $script:modelQueue.Clear(); $script:sigQueue.Clear(); $script:pendingFix.Clear()
+            $script:lagAt = [datetime]::MinValue; $script:predictUntil = [datetime]::MinValue
+            $script:modelAt = [datetime]::MinValue; $script:sigAt = [datetime]::MinValue
+            $script:heldAt = @{}; $script:prevHeld = @{}
+            Apply-Brain; Save-Brain
             Write-Log 'learning reset by the user: starting from nothing'
         })
         # The one action this unelevated guardian cannot take (FR-32): Windows
@@ -711,6 +716,7 @@ function Initialize-Tray {
         $script:miAdmin = $null
         $script:miAuto = $null
         $script:restartTarget = $null
+        $script:trayText = ''
     }
 }
 
@@ -859,7 +865,7 @@ $script:topCache = @()
 $script:topAt = [datetime]::MinValue
 
 function Top-Users($procs) {
-    # Single pass, cached for 10 s. Group-Object + Measure-Object measured 474 ms
+    # Single pass, cached for 30 s. Group-Object + Measure-Object measured 474 ms
     # with 220+ processes -- on a 2 s tick that would itself be a stutter, which
     # is exactly what this program exists to prevent (PB-4). This is ~40 ms.
     if ($script:topCache.Count -gt 0 -and ((Get-Date) - $script:topAt).TotalSeconds -lt 30) {
@@ -1113,7 +1119,7 @@ function Get-AclRules($path) {
 }
 function Test-GuardianDirOpen($dir) {
     if (Test-AclOpen @(Get-AclRules $dir)) { return $true }
-    foreach ($f in 'guardian.ps1', 'start.vbs', 'system-relief.ps1') {
+    foreach ($f in 'guardian.ps1', 'start.vbs', 'rescue.vbs', 'watchdog.ps1', 'watchdog.vbs', 'system-relief.ps1', 'install-admin.ps1', 'guardian-admin.ps1') {
         $p = Join-Path $dir $f
         if ((Test-Path $p) -and (Test-AclOpen @(Get-AclRules $p))) { return $true }
     }
@@ -1484,11 +1490,6 @@ function Get-StateKey($cpu, $free, $front) {
 function Test-StateRisky($s) { return $s -and [double]$s.n -ge 5 -and ([double]$s.hit / [double]$s.n) -ge 0.5 }
 
 # ---- learning step, once a tick ----
-function Add-Count($t, $name, $field, $by = 1) {
-    if (-not $t.ContainsKey($name)) { $t[$name] = @{} }
-    $t[$name][$field] = [double]$t[$name][$field] + $by
-}
-
 function Register-Fix($name) {
     [void]$script:pendingFix.Add(@{ name = $name; at = (Get-Date) })
 }
@@ -1542,7 +1543,7 @@ $script:lagP = 0.0
 # Every tick runs the whole learning step: 1.9.3's 10 s throttle dropped lag
 # events that landed between heavy ticks, so lagAt, fix scores and fav time
 # went wrong. It is cheap without the throttle because the blame counters are
-# updated in place instead of through Add-Count (13 ms -> 0.6 ms per tick).
+# updated in place instead of through a helper call (13 ms -> 0.6 ms per tick).
 function Update-Brain($procs, $idleSec, $lagW, $ptrLag, $cpu, $free, $commit, $total, $frontName, $tickSec) {
     $b = $script:brain; $now = Get-Date
     $lagNow = $lagW -gt 0
@@ -1611,7 +1612,7 @@ function Update-Brain($procs, $idleSec, $lagW, $ptrLag, $cpu, $free, $commit, $t
     $b.cpuN[$ci] += $wgt; $b.freeN[$fi] += $wgt
     if ($lagNow) { $b.cpuL[$ci] += $wgt; $b.freeL[$fi] += $wgt }
     if (-not $explained) {
-        # In place, not through Add-Count: 20 held programs at 0.35 ms a call
+        # In place, not through a helper: 20 held programs at 0.35 ms a call
         # was the whole 10 s throttle's reason to exist.
         foreach ($n in $held.Keys) {
             if (-not $b.blame.ContainsKey($n)) { $b.blame[$n] = @{ busy = 0.0; lag = 0.0 } }
@@ -2603,8 +2604,6 @@ function Invoke-Update($quiet = $false) {
 # Both are click-only. The guardian itself never asks for approval: a consent
 # prompt appearing on its own is indistinguishable from malware, and that is a
 # line this program does not cross.
-$setupDir = Join-Path $env:LOCALAPPDATA 'PotatoGuard\setup'
-
 function Start-SystemRelief {
     # Release what the programs Windows runs as SYSTEM hold. Nothing is closed:
     # only their working sets are emptied, which Windows refills on demand.

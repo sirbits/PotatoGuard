@@ -1,5 +1,27 @@
 # Changelog
 
+## 1.9.5 - 2026-12-22
+
+- **The installer elevates the protected administrator script (FR-58).** It
+  used to start `install-admin.ps1` from the setup package under
+  `%LOCALAPPDATA%`, which a normal account can change, and that script copied
+  `guardian-admin.ps1` from beside itself into the SYSTEM task. Both are now
+  installed into the protected folder first, and the installer runs the
+  protected `install-admin.ps1`, which copies the protected
+  `guardian-admin.ps1`.
+- **The start-of-run ACL check covers every protected script.** It checked
+  only `guardian.ps1`, `start.vbs` and `system-relief.ps1`; `watchdog.ps1`,
+  `rescue.vbs`, `install-admin.ps1` and `guardian-admin.ps1` could have been
+  left writable by a normal account and go unnoticed.
+- **Forget what was learned clears the queues too.** The tray reset replaced
+  the brain but left 30 s model samples, 60 s state samples and pending fix
+  scores queued, which then re-populated the fresh brain.
+- **A failed tray build clears the cached tooltip text**, so a rebuilt tray
+  gets its tooltip again instead of keeping the short default.
+- Clean-up: the unused `Add-Count` helper and `$setupDir` variable are gone,
+  the installer's "never needs administrator rights" header and its 60 s
+  heartbeat message match the code, and stale comments were corrected.
+
 ## 1.9.4 - 2026-12-22
 
 - **Learning runs on every tick again.** 1.9.3's 10 s throttle skipped the whole
