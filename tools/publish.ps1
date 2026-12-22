@@ -34,7 +34,10 @@ if ((git rev-parse -q --verify 'v1.5.0^{commit}') -like '1e905b4*') {
 Write-Host "`n== release v$ver"
 $notes = ([regex]"(?s)## $([regex]::Escape($ver)) .*?(?=\r?\n## |\z)").Match((Get-Content CHANGELOG.md -Raw)).Value
 if (-not $notes) { $notes = "PotatoGuard $ver" }
-$nf = Join-Path $env:TEMP 'pg-notes.md'; Set-Content $nf $notes
+# No BOM: Windows PowerShell 5.1's Set-Content -Encoding utf8 would put one at
+# the top of every release page ("## 1.9.4 ...").
+$nf = Join-Path $env:TEMP 'pg-notes.md'
+[IO.File]::WriteAllText($nf, $notes, (New-Object System.Text.UTF8Encoding($false)))
 gh release view "v$ver" *> $null
 if ($LASTEXITCODE -eq 0) {
     # The release already exists, so its setup asset is from an earlier build.
